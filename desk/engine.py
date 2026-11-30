@@ -444,7 +444,7 @@ def squeeze_warning(snaps: pd.DataFrame, symbol: str) -> str | None:
 
 def next_weekday(d: date) -> date:
     d += timedelta(days=1)
-    while d.weekday() >= 5:
+    while not config.is_trading_day(d):
         d += timedelta(days=1)
     return d
 

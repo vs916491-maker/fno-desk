@@ -214,52 +214,69 @@ def realised_vol(closes: pd.Series | None, n: int) -> float | None:
 
 
 def vol_regime(mode, atm_iv, ref, vix, rv10, vix_days: pd.Series | None, rv5: float | None = None) -> dict:
+    """Volatility state from three votes (VIX level, ATM IV vs realised, VIX rank) and its trend.
+    v1 judges IV against 10-day realised; v2 (30 Nov 2026) against the lower of 5- and 10-day, so a market that
+    has gone quiet does not make options look cheap on last week's movement. Both are returned (v2 under "v2")."""
     v, vpct = (vix or {}).get("last"), (vix or {}).get("pchange")
-    votes, notes = 0, []
-    # realised vol that IV is judged against: the lower of 5- and 10-day (30 Nov 2026), so a quieting
-    # market does not make options look cheap on last week's movement
-    rv = min(x for x in (rv5, rv10) if x is not None) if config.RV_FORECAST == "min" and (rv5 or rv10) else rv10
-    rv_word = ("5-day" if rv == rv5 and rv != rv10 else "10-day") + " realised"
+    base, notes = 0, []
     if v is not None:
         if v <= config.VIX_LOW:
-            votes -= 1
+            base -= 1
             notes.append(f"India VIX {v:.1f} is low")
         elif v >= config.VIX_HIGH:
-            votes += 1
+            base += 1
             notes.append(f"India VIX {v:.1f} is high")
         else:
             notes.append(f"India VIX {v:.1f} is normal")
-    ivrv = atm_iv / rv if atm_iv and rv else None
-    if ivrv is not None:
+
+    def ivrv_vote(rv, word):
+        ivrv = atm_iv / rv if atm_iv and rv else None
+        if ivrv is None:
+            return 0, None, None
         if ivrv < config.IVRV_CHEAP:
-            votes -= 1
-            notes.append(f"IV {atm_iv:.1f}% is below {rv_word} {rv:.1f}% (cheap)")
-        elif ivrv > config.IVRV_RICH:
-            votes += 1
-            notes.append(f"IV {atm_iv:.1f}% is well above {rv_word} {rv:.1f}% (rich)")
-        else:
-            notes.append(f"IV {atm_iv:.1f}% vs realised {rv:.1f}% (fair)")
-    rank = None
+            return -1, ivrv, f"IV {atm_iv:.1f}% is below {word} {rv:.1f}% (cheap)"
+        if ivrv > config.IVRV_RICH:
+            return 1, ivrv, f"IV {atm_iv:.1f}% is well above {word} {rv:.1f}% (rich)"
+        return 0, ivrv, f"IV {atm_iv:.1f}% vs {word} {rv:.1f}% (fair)"
+
+    rv_f = min(x for x in (rv5, rv10) if x is not None) if config.RV_FORECAST == "min" and (rv5 or rv10) else rv10
+    word_f = ("5-day" if rv_f == rv5 and rv_f != rv10 else "10-day") + " realised"
+    vote1, ivrv1, note1 = ivrv_vote(rv10, "10-day realised")
+    vote2, ivrv2, note2 = ivrv_vote(rv_f, word_f)
+    rank, rvote, rnote = None, 0, None
     if v is not None and vix_days is not None and len(vix_days) >= config.VIX_RANK_MIN_DAYS:
         lo, hi = float(vix_days.min()), float(vix_days.max())
         rank = (v - lo) / (hi - lo) * 100 if hi > lo else 50.0
-        if rank <= config.VIX_RANK_CHEAP:
-            votes -= 1
-        elif rank >= config.VIX_RANK_RICH:
-            votes += 1
-        notes.append(f"VIX rank {rank:.0f} of 100 over {len(vix_days)} sessions")
-    state = "cheap" if votes <= -1 else "rich" if votes >= 1 else "normal"
+        rvote = -1 if rank <= config.VIX_RANK_CHEAP else 1 if rank >= config.VIX_RANK_RICH else 0
+        rnote = f"VIX rank {rank:.0f} of 100 over {len(vix_days)} sessions"
     d_iv = atm_iv - float(ref["atm_iv"]) if atm_iv and ref is not None and ref.get("atm_iv") else None
     trend = "steady"
     if (d_iv is not None and d_iv >= config.VOL_EXPAND_IV) or (vpct is not None and vpct >= config.VIX_RISE_PCT):
         trend = "expanding"
     elif (d_iv is not None and d_iv <= -config.VOL_EXPAND_IV) or (vpct is not None and vpct <= -config.VIX_RISE_PCT):
         trend = "contracting"
-    if trend != "steady":
-        notes.append(f"volatility {trend}")
-    return {"state": state, "trend": trend, "votes": votes, "vix": v, "vix_pct": vpct, "atm_iv": atm_iv,
-            "rv10": rv10, "rv5": rv5, "rv": rv, "iv_rv": ivrv, "vix_rank": rank, "d_iv": d_iv,
-            "note": "; ".join(notes) + "."}
+
+    def pack(vote, ivrv, note, rv):
+        votes = base + vote + rvote
+        n = notes + [x for x in (note, rnote) if x] + ([f"volatility {trend}"] if trend != "steady" else [])
+        return {"state": "cheap" if votes <= -1 else "rich" if votes >= 1 else "normal", "votes": votes,
+                "iv_rv": ivrv, "rv": rv, "note": "; ".join(n) + "."}
+
+    out = {**pack(vote1, ivrv1, note1, rv10), "trend": trend, "vix": v, "vix_pct": vpct, "atm_iv": atm_iv,
+           "rv10": rv10, "rv5": rv5, "vix_rank": rank, "d_iv": d_iv}
+    out["v2"] = pack(vote2, ivrv2, note2, rv_f)
+    return out
+
+
+def view_v2(v: dict, now: datetime) -> dict:
+    """Rule set v2 view (30 Nov 2026): v2 volatility state, a direction needs |score| >= V2_EDGE_MODERATE, and the
+    volatility playbook. Everything else is the v1 view."""
+    vol = {**v["vol"], **v["vol"]["v2"]}
+    direction, strength = v["direction"], v["strength"]
+    if direction != "NEUTRAL" and abs(v["score"]) < config.V2_EDGE_MODERATE:
+        direction, strength = "NEUTRAL", ""
+    return {**v, "vol": vol, "direction": direction, "strength": strength, "ruleset": "v2",
+            "playbook": playbook(v["mode"], v["spot"], vol, v["gamma"], now)}
 
 
 def playbook(mode: str, spot: float, vol: dict, gam: dict, now: datetime) -> dict:
@@ -371,11 +388,10 @@ def build_view(mode: str, symbol: str, g: pd.DataFrame, info: dict, expiry, now:
     rv5 = realised_vol(closes, config.RV_SHORT_DAYS) if closes is not None and len(closes) > config.RV_SHORT_DAYS else None
     vol = vol_regime(mode, iv, ref, vix, rv, vix_days, rv5)
     gam = gamma_regime(spot, info, em, ref)
-    pb = playbook(mode, spot, vol, gam, now)
     if wsum < 60:
         warnings.append("Few factors available yet (early in the day or no history): treat the score with care.")
-    return {"symbol": symbol, "mode": mode, "ts": now.strftime("%Y-%m-%dT%H:%M:00"), "spot": spot,
+    return {"symbol": symbol, "mode": mode, "ruleset": "v1", "ts": now.strftime("%Y-%m-%dT%H:%M:00"), "spot": spot,
             "fwd": info.get("fwd"), "fwd_src": info.get("fwd_src"), "expiry": str(expiry),
             "dte": (expiry - now.date()).days, "score": score, "direction": direction, "strength": strength,
-            "factors": factors, "vol": vol, "gamma": gam, "playbook": pb, "em": em, "em_sessions": sessions,
+            "factors": factors, "vol": vol, "gamma": gam, "em": em, "em_sessions": sessions,
             "rr25": info.get("rr25"), "iv_src": info.get("iv_src"), "warnings": warnings}

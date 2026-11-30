@@ -31,7 +31,8 @@ INDICES = {
 LOT_SIZE_FALLBACK = {"NIFTY": 65, "SENSEX": 20, "BANKNIFTY": 30, "FINNIFTY": 60, "MIDCPNIFTY": 120}
 
 CHAIN_KEEP_STRIKES = 20           # strikes kept each side of ATM in stored snapshots
-CHAIN_RETENTION_DAYS = 3          # full chain snapshots kept this long (PCR/futures history kept 60 days)
+CHAIN_RETENTION_DAYS = 14         # full chain snapshots kept this long (~10 sessions, ~20 MB a session; was 3 until
+                                  # 30 Nov 2026 - raised so rule changes can be replayed on real chains)
 HISTORY_DAYS = 30                 # hourly PCR and futures OI charts
 
 # ------------------------------------------------------------------ Rule 1: option chain OI shift
@@ -119,6 +120,16 @@ VIX_RANK_MIN_DAYS = 20
 VIX_RANK_CHEAP, VIX_RANK_RICH = 25, 75
 VOL_EXPAND_IV = 0.5               # ATM IV up 0.5 vol point (window above) or VIX up VIX_RISE_PCT = expanding
 GAMMA_RANGE_EM = 2.5              # call and put gamma walls within 2.5 expected moves = a range
+# NSE trading holidays on weekdays (equity + F&O). 24 Nov 2026 ran on frozen prices before this list existed.
+# Add the 2027 list when NSE publishes it (usually mid-December).
+NSE_HOLIDAYS = {"2026-10-02", "2026-10-20", "2026-11-10", "2026-11-24", "2026-12-25"}
+
+
+def is_trading_day(d) -> bool:
+    """Weekday and not an NSE holiday (d: date or datetime)."""
+    return d.weekday() < 5 and str(d)[:10] not in NSE_HOLIDAYS
+
+
 VOL_REF_FROM = "09:30"            # intraday IV / skew / wall comparisons ignore snapshots before 09:30 (wide opening quotes)
 
 # Volatility playbook (30 Nov 2026, his request: option buying only on a real volatility trigger).
@@ -137,6 +148,26 @@ LV_WALL_NEAR_PCT = 0.30           #   d. spot within 0.3% of a gamma wall AND th
 PB_SELL_IVRV_MIN = 1.00           # pinned between the walls: selling only when IV >= realised (forecast) ...
 PB_SELL_VIX_RANK_MIN = 30         # ... or VIX rank above 30; otherwise "no trade"
 PB_WALL_WING_EM = 0.40            # pinned iron condor: short strikes at the gamma walls, wings 0.4 x the expected move further out
+
+# Rule sets (30 Nov 2026, after the Index Track Record review: see project doc fno-desk-index-record-review-2026-11-30).
+# "v1" = the rules live since 23 Nov; "v2" = the reviewed rules. Both are computed every snapshot and both are logged
+# in the Index Track Record (ruleset tag); the site shows SITE_RULESET. Switch to "v2" once a week of shadow results
+# holds up.
+SITE_RULESET = "v1"
+RULESETS = ("v1", "v2")
+V2_EDGE_MODERATE = 40             # v2: a direction needs |score| >= 40 (v1: EDGE_MODERATE 30)
+V2_IDEA_START = "10:00"           # v2: no new ideas before 10:00 (opening calls were right 32% of the time)
+V2_PIN_BLOCKS_DIRECTIONAL = False # v2: debit spreads / futures + protective option stay allowed when pinned (blocking
+                                  # them removed small winners in the backtest)
+V2_INTRADAY_MONTHLY_SELL = False  # v2: no intraday iron condor / short strangle on a monthly chain (they barely move in
+                                  # a day; costs exceed the edge)
+
+# Approximate round-trip charges per lot for the Index Track Record (discount broker), net P&L = gross - charges
+CHG_ORDER = 20.0                  # brokerage per executed order
+CHG_STT_OPT, CHG_STT_FUT = 0.001, 0.0002          # STT on the sell side (option premium / futures value)
+CHG_EXCH_OPT, CHG_EXCH_FUT = 0.000353, 0.0000173  # exchange transaction charges on turnover
+CHG_STAMP_OPT, CHG_STAMP_FUT = 0.00003, 0.00002   # stamp duty on the buy side
+CHG_GST = 0.18                    # on brokerage + exchange charges
 
 # Strategy legs (target |delta|) and exits. All P&L rules are per unit of the structure.
 ST_BUY_DELTA = 0.55               # option buying: slightly in the money

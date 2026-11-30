@@ -24,11 +24,10 @@ STOP_ONLY_SOURCES = ("Price Action", "Price+OI")   # screener tabs since 6 Nov 2
 
 
 def sessions_between(start: date, end: date) -> int:
-    """Trading sessions from start to end inclusive (weekdays; exchange holidays not excluded)."""
+    """Trading sessions from start to end inclusive (weekdays, NSE holidays excluded since 30 Nov 2026)."""
     if end < start:
         return 0
-    days = pd.bdate_range(start, end)
-    return len(days)
+    return sum(1 for d in pd.bdate_range(start, end) if config.is_trading_day(d.date()))
 
 
 def _pct(entry: float, exit_: float, side: str) -> float:

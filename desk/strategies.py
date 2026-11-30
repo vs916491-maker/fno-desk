@@ -10,10 +10,13 @@ the structures that fit the market. Strikes are picked by delta, not by fixed di
     None        rich / normal     Iron condor (range), Short strangle with wings, delta-hedged
     Any         cheap / expanding Long straddle, delta-hedged
 
-Volatility playbook (30 Nov 2026, view["playbook"] from desk/edge.py) gates the families:
+Rule sets (30 Nov 2026): ruleset="v1" is the picker as live since 23 Nov; "v2" (view from edge.view_v2) adds the
+reviewed rules below, and both are logged to the Index Track Record (config SITE_RULESET picks what the site shows).
+v2 also: no new ideas before V2_IDEA_START, and no intraday condor / strangle on a monthly chain.
+Volatility playbook (v2 only, view["playbook"] from desk/edge.py) gates the families:
     long_vol      option buying and long straddles allowed (needs LV_MIN_TRIGGERS of 4 triggers)
-    pinned_sell   iron condor at the gamma walls, credit spreads; buying, debit spreads and
-                  futures + protective option fail (a move to the target is unlikely)
+    pinned_sell   iron condor at the gamma walls, credit spreads (debit spreads and futures + protective
+                  option stay allowed unless V2_PIN_BLOCKS_DIRECTIONAL)
     pinned_cheap  everything fails: no trade
     no_vol_edge   option buying and straddles fail; debit spreads, futures + covered option / collar stay
 
@@ -150,7 +153,8 @@ def strike_beyond(g, kind, level, out: int):
 
 
 # ---------------------------------------------------------------------- the picker
-def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, levels: dict, now) -> list[dict]:
+def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, levels: dict, now,
+                ruleset: str = "v1") -> list[dict]:
     mode, bias, strength = view["mode"], view["direction"], view["strength"]
     vol, gam, em, spot = view["vol"], view["gamma"], view["em"], view["spot"]
     fwd, T, exp = info.get("fwd") or spot, info.get("T"), view["expiry"]
@@ -161,8 +165,9 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
     dte = view["dte"]
     late = mode == "intraday" and now.strftime("%H:%M") >= "14:00"
     ideas = []
-    pb = view.get("playbook") or {}
-    PB = pb.get("state", "no_vol_edge")
+    V2 = ruleset == "v2"
+    pb = (view.get("playbook") or {}) if V2 else {}
+    PB = pb.get("state", "no_vol_edge") if V2 else "v1"
     trig = pb.get("triggers") or []
     trig_txt = "; ".join(trig) if trig else "none"
     # option buying and long straddles: only with enough long-volatility triggers
@@ -174,6 +179,12 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
     # selling: not when pinned and options are too cheap to sell
     sell_chk = _check("Pinned, but IV is below realised and VIX rank is low: too cheap to sell" if PB == "pinned_cheap"
                       else "Premium worth selling (not the cheap-and-pinned case)", PB != "pinned_cheap")
+    hm = now.strftime("%H:%M")
+    start_chk = _check(f"Before {config.V2_IDEA_START}: opening quotes are noisy, no new ideas yet" if hm < config.V2_IDEA_START
+                       else f"After {config.V2_IDEA_START}", hm >= config.V2_IDEA_START)
+    LV = [lv_chk] if V2 else []                                           # buying / straddles
+    PIN = [pin_chk] if V2 and config.V2_PIN_BLOCKS_DIRECTIONAL else []    # directional with a target
+    SELL = [sell_chk] if V2 else []                                       # premium selling
 
     def dte_check():
         if mode == "swing":
@@ -184,6 +195,8 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
     def add(key, name, legs, checks, fit, why, rules):
         if not legs or any(l is None for l in legs):
             return
+        if V2:
+            checks = checks + [start_chk]
         net = net_premium(legs)
         prof = risk_profile(legs, spot, em)
         ideas.append({"strategy": key, "group": GROUP[key], "name": name, "bias": bias, "legs": legs,
@@ -213,7 +226,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
             add("long_option", f"Buy {L['strike']:,.0f} {kind}", [L],
                 [_check("IV is not rich" if V != "rich" else "IV is rich: premium is expensive, a spread suits better", V != "rich"),
                  _check("IV is not falling" if VT != "contracting" else "IV is falling: premium melts even if price moves", VT != "contracting"),
-                 lv_chk, wall_chk, dte_check()], fit,
+                 *LV, wall_chk, dte_check()], fit,
                 f"{strength} {'bullish' if side > 0 else 'bearish'} view; delta {L['delta']:+.2f} option. "
                 f"Stop at {config.ST_BUY_STOP[mode] * 100:.0f}% of the premium, target {config.ST_TARGET_R}x that.",
                 {"stop_pnl": stop, "target_pnl": -stop * config.ST_TARGET_R})
@@ -230,7 +243,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                        ("Strong", "normal"): 70}.get((strength, V), 55)
                 add("debit_spread", f"{'Bull call' if side > 0 else 'Bear put'} spread {B['strike']:,.0f}/{S_['strike']:,.0f}",
                     [B, S_], [_check(f"Reward {width - debit:,.0f} vs debit {debit:,.0f}", width - debit >= debit),
-                              pin_chk, wall_chk, dte_check()], fit,
+                              *PIN, wall_chk, dte_check()], fit,
                     f"Directional with the short leg paying for part of the IV. Stop at {config.ST_DEBIT_STOP * 100:.0f}% of the debit.",
                     {"stop_pnl": stop, "target_pnl": tgt})
         # 3. credit spread (sell the other side)
@@ -249,7 +262,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                                _check(f"Credit {credit:,.1f} is {credit / width * 100:.0f}% of the width (needs {config.ST_MIN_CREDIT_WIDTH * 100:.0f}%+)",
                                       credit / width >= config.ST_MIN_CREDIT_WIDTH),
                                _check(f"Short strike {'behind' if behind else 'in front of'} the {'put' if side > 0 else 'call'} gamma wall", behind),
-                               sell_chk, dte_check()], fit + (10 if PB == "pinned_sell" else 0),
+                               *SELL, dte_check()], fit + (10 if PB == "pinned_sell" else 0),
                     f"Defined risk; short delta {abs(Sh['delta']):.2f}, hedge delta {abs(Wg['delta']):.2f}. Wins if price holds or moves your way.",
                     {"stop_pnl": -min(config.ST_CREDIT_SL * credit, 0.9 * (width - credit)), "target_pnl": config.ST_CREDIT_TP * credit})
         # 4. futures + protective option ;  5. futures + covered option
@@ -269,7 +282,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                 fit = {("Strong", "cheap"): 90, ("Strong", "normal"): 80}.get((strength, V), 70 if G.startswith("breakout") else 55)
                 add("fut_protect", f"{'Long' if side > 0 else 'Short'} futures + buy {P['strike']:,.0f} {okind}", legs,
                     [_check(f"Hedge decay {carry:,.0f} over the hold = {carry / em * 100:.0f}% of the expected move (max {config.ST_HEDGE_CARRY_MAX * 100:.0f}%)", cost_ok),
-                     pin_chk, wall_chk, dte_check()], fit,
+                     *PIN, wall_chk, dte_check()], fit,
                     f"Futures for the full move; the {'put' if side > 0 else 'call'} caps the loss if the view is wrong."
                     + (" SENSEX has no futures feed: the future is a synthetic (ATM call and put)." if F_legs[0]["type"] != "FUT" else ""),
                     spot_rules(legs))
@@ -287,17 +300,18 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
             # The sold option pays for most of the hedge, so the time decay is small: the theta-light
             # way to hold a direction when there is no long-volatility trigger.
             P2, C2 = opt_leg(g, okind, config.ST_HEDGE_PUT_DELTA, "BUY", exp), opt_leg(g, kind, config.ST_COVER_DELTA, "SELL", exp)
-            if P2 and C2:
+            if V2 and P2 and C2:
                 legs = F_legs + [P2, C2]
                 th = abs(P2["theta"] - C2["theta"])
                 fit = {"no_vol_edge": 75, "long_vol": 55}.get(PB, 45)
                 add("fut_collar", f"{'Long' if side > 0 else 'Short'} futures + buy {P2['strike']:,.0f} {okind} + sell {C2['strike']:,.0f} {kind}", legs,
-                    [pin_chk, wall_chk, dte_check()], fit,
+                    [*PIN, wall_chk, dte_check()], fit,
                     f"Futures with both sides capped: the {'put' if side > 0 else 'call'} limits the loss, the sold {word} pays for it "
                     f"(net time decay {th:,.1f} a day). Gains capped near {C2['strike']:,.0f}. Stop on spot.",
                     spot_rules(legs))
     # ------------------------------------------------ no direction (or pinned between the gamma walls)
-    if not side or PB.startswith("pinned"):
+    monthly_intraday = mode == "intraday" and dte > 7
+    if (not side or PB.startswith("pinned")) and not (V2 and monthly_intraday and not config.V2_INTRADAY_MONTHLY_SELL):
         Sc, Sp = opt_leg(g, "CE", config.ST_CONDOR_SHORT_DELTA, "SELL", exp), opt_leg(g, "PE", config.ST_CONDOR_SHORT_DELTA, "SELL", exp)
         Wc, Wp = opt_leg(g, "CE", config.ST_CONDOR_WING_DELTA, "BUY", exp), opt_leg(g, "PE", config.ST_CONDOR_WING_DELTA, "BUY", exp)
         at_walls = False
@@ -327,7 +341,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                      _check("Volatility is not expanding" if VT != "expanding" else "Volatility is expanding", VT != "expanding"),
                      _check("No gamma breakout" if not G.startswith("breakout") else "Spot is beyond a gamma wall: moves can run", not G.startswith("breakout")),
                      _check(f"Credit {credit:,.1f} is {credit / width * 100:.0f}% of the wider wing", credit / width >= config.ST_MIN_CREDIT_WIDTH * 0.75),
-                     sell_chk, dte_check()], fit,
+                     *SELL, dte_check()], fit,
                     (f"Pinned range: short strikes at the gamma walls {Sp['strike']:,.0f} / {Sc['strike']:,.0f} (deltas {abs(Sp['delta']):.2f} / {abs(Sc['delta']):.2f}), "
                      f"wings {config.PB_WALL_WING_EM}x the expected move further out." if at_walls else
                      f"Range view: short delta {config.ST_CONDOR_SHORT_DELTA} both sides, wings at {config.ST_CONDOR_WING_DELTA}."),
@@ -343,7 +357,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                     [_check("IV is rich" if V == "rich" else "IV is not rich: not worth the short gamma", V == "rich"),
                      _check("Volatility is not expanding" if VT != "expanding" else "Volatility is expanding", VT != "expanding"),
                      _check("No gamma breakout" if not G.startswith("breakout") else "Spot is beyond a gamma wall", not G.startswith("breakout")),
-                     sell_chk, dte_check()], 80 if V == "rich" else 40,
+                     *SELL, dte_check()], 80 if V == "rich" else 40,
                     f"Collect rich premium; when the net delta passes ±{config.DH_BAND} per lot, buy or sell futures to bring it back to zero. Wings cap the loss.",
                     {"stop_pnl": -min(config.ST_CREDIT_SL * credit, 0.9 * (width - credit)), "target_pnl": config.ST_CREDIT_TP * credit,
                      "delta_hedge": True})
@@ -356,7 +370,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
             theta = abs(C["theta"] + P["theta"])
             fit = 85 if (V == "cheap" and VT == "expanding") or PB == "long_vol" else 70 if V == "cheap" else 60
             add("straddle_dh", f"Long straddle {atm:,.0f}, delta-hedged", [C, P],
-                [lv_chk, _check("IV is not rich" if V != "rich" else "IV is rich: straddle is expensive", V != "rich"),
+                [*LV, _check("IV is not rich" if V != "rich" else "IV is rich: straddle is expensive", V != "rich"),
                  _check(f"Theta {theta:,.1f} a day = {theta / debit * 100:.1f}% of the cost", theta / debit <= (0.08 if mode == "swing" else 0.15)),
                  dte_check()], fit,
                 f"Long gamma: profits from a big move either way. When the net delta passes ±{config.DH_BAND} per lot, sell/buy futures to lock the gain.",
