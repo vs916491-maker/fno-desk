@@ -196,6 +196,46 @@ def context(df, e, j, side: str, lv: dict, results: dict | None, banned: bool, r
             "results_date": rdate, "results_sessions": rsess, "fo_ban": bool(banned), "regime": regime}
 
 
+def market_state(db, today: date) -> dict | None:
+    """Nifty 50 at the previous close (no look-ahead): vs its S2_MARKET_SMA-day average and its S2_ER_DAYS-day
+    efficiency ratio. Closes come from the Sector Strength doc ss_records (benchmarks.NIFTY50.chop)."""
+    doc = get_doc(db, "ss_records") or {}
+    ch = ((doc.get("benchmarks") or {}).get("NIFTY50") or {}).get("chop") or {}
+    s = pd.Series(ch.get("close") or [], index=pd.to_datetime(ch.get("dates") or []), dtype=float).sort_index()
+    s = s[s.index.date < today]
+    n = max(config.S2_MARKET_SMA, config.S2_ER_DAYS + 1)
+    if len(s) < n:
+        return None
+    c, sma = float(s.iloc[-1]), float(s.iloc[-config.S2_MARKET_SMA:].mean())
+    moves = s.diff().abs().iloc[-config.S2_ER_DAYS:].sum()
+    er = abs(float(s.iloc[-1] - s.iloc[-1 - config.S2_ER_DAYS])) / moves if moves else None
+    return {"date": str(s.index[-1].date()), "close": round(c, 1), "sma": round(sma, 1),
+            "vs_sma_pct": _r((c / sma - 1) * 100), "er": _r(er), "above": c > sma}
+
+
+def v2_check(side: str, state: str | None, info: dict, market: dict | None) -> dict:
+    """Stock rule set v2 (shadow): pass, or the reasons it fails. Chop is reported, and only blocks with S2_ER_BLOCKS."""
+    fails = []
+    if (info.get("ema_crosses") or 0) >= config.WARN_CHOP_CROSSES:
+        fails.append("choppy stock")
+    t = info.get("daily_trend")
+    if (side == "Long" and t == "down") or (side == "Short" and t == "up"):
+        fails.append("against its daily trend")
+    if state == "flat":
+        fails.append("flat 50 EMA")
+    rs = info.get("results_sessions")
+    if rs is not None and rs <= config.WARN_RESULTS_SESSIONS:
+        fails.append("results soon")
+    if market:
+        if (side == "Long" and not market["above"]) or (side == "Short" and market["above"]):
+            fails.append(f"against the market (Nifty {'above' if market['above'] else 'below'} its {config.S2_MARKET_SMA}-day average)")
+    chop = bool(market and market.get("er") is not None and market["er"] < config.S2_ER_MIN)
+    if chop and config.S2_ER_BLOCKS:
+        fails.append("choppy market")
+    return {"pass": not fails, "fails": fails, "market_chop": chop, "pass_calm": (not fails) and not chop,
+            "er": (market or {}).get("er"), "nifty_vs_sma": (market or {}).get("vs_sma_pct"), "no_market": market is None}
+
+
 def warnings(side: str, info: dict, hourly: dict | None, check_hour: bool) -> list[str]:
     w = []
     if info.get("fo_ban"):
@@ -288,7 +328,7 @@ def log_bb(items: list[dict], kind: str, scan_ts: str) -> list[dict]:
                 "scoring": x.get("scoring"), "parts": x.get("parts"), "sector": x.get("sector"),
                 "candle_pct": x.get("candle_pct"), "size_ratio": x.get("size_ratio"), "vol_ratio": x.get("vol_ratio"),
                 "entry_status": x.get("entry_status"), "reason": x.get("reason"), "lot_size": x.get("lot_size"),
-                "rej_detail": x.get("rej_detail"), "shk_detail": x.get("shk_detail")}
+                "rej_detail": x.get("rej_detail"), "shk_detail": x.get("shk_detail"), "v2": x.get("v2")}
         rows.append({"key": f"{x['rules']}|{x['symbol']}|{x['side']}|{x['signal_time']}", "symbol": x["symbol"],
                      "side": x["side"], "signal_time": x["signal_time"], "scan_ts": scan_ts, "kind": kind,
                      "top_rank": x.get("top_rank"), "rank_v2": None, "score": (x.get("scoring") or {}).get("score"),

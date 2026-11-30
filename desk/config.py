@@ -245,6 +245,16 @@ WARN_BIG_CANDLE = 2.5             # above 2.5x: very big candle (entry far from 
 CHOP_BARS = 21                    # about 3 sessions of hourly candles before the signal
 WARN_CHOP_CROSSES = 3             # this many 50 EMA crosses before the signal: choppy
 
+# Stock rule set v2 (30 Nov 2026, after the Stock Track Records review: project doc
+# fno-desk-stock-record-review-2026-11-30). SHADOW: every logged signal carries info.v2 (pass / fails); the screener
+# still lists the v1 ideas and shows the v2 verdict as a line on each card. Switch once a week or two of new results
+# holds up. v2 skips: choppy (WARN_CHOP_CROSSES), against the daily trend (DAILY_SMA), flat 50 EMA, results within
+# WARN_RESULTS_SESSIONS, and trades against the market (Nifty 50 vs its S2_MARKET_SMA-day average at the previous
+# close: no shorts above it, no longs below it).
+S2_MARKET_SMA = 20
+S2_ER_DAYS, S2_ER_MIN = 10, 0.30  # Nifty 10-day efficiency ratio (net move / sum of daily moves) below 0.30 = choppy
+S2_ER_BLOCKS = False              # market chop is logged only for now (thin evidence: 12 trades in the test)
+
 # Proposed score (logged only; the live Top 5 still uses TOP5_WEIGHTS + SECTOR_BOOST).
 # Signal-hour OI 35, day OI 25, candle 40 (shape 25 + size 15), plus the
 # same sector boost. Volume is not scored (Yahoo hourly volume is patchy and overlaps with
