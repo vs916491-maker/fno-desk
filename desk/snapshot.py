@@ -38,7 +38,7 @@ def now_ist() -> datetime:
 
 
 def in_market(t: datetime) -> bool:
-    if t.weekday() >= 5:
+    if not config.is_trading_day(t):          # weekends and NSE holidays (24 Nov 2026 ran on frozen prices)
         return False
     hm = t.strftime("%H:%M")
     return config.MARKET_OPEN <= hm <= "15:40"
@@ -261,9 +261,25 @@ def main() -> int:
                 if fd:
                     lvc.update({k: fd[k] for k in ("fut_expiry", "fut_ltp", "fut_pct", "state")})
                 v["levels"] = lvc
-                v["ideas"] = strategies.build_ideas(v, g, info, fut, lvc, t)
+                # both rule sets every snapshot (30 Nov 2026): v1 = rules live since 23 Nov, v2 = reviewed rules;
+                # both are logged in the Index Track Record, the site shows config.SITE_RULESET
+                sets = {"v1": v}
+                v["ideas"] = strategies.build_ideas(v, g, info, fut, lvc, t, ruleset="v1")
                 v["best"] = next((i["strategy"] for i in v["ideas"] if i["ok"]), None)
-                views[mode][sym] = v
+                try:                       # a v2 failure must never take the v1 view down
+                    v2 = edge.view_v2(v, t)
+                    v2["ideas"] = strategies.build_ideas(v2, g, info, fut, lvc, t, ruleset="v2")
+                    v2["best"] = next((i["strategy"] for i in v2["ideas"] if i["ok"]), None)
+                    sets["v2"] = v2
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"{sym} {mode} rule set v2: {type(exc).__name__}: {exc}"[:200])
+                main_v = sets.get(config.SITE_RULESET, v)
+                other = next((k for k in sets if k != main_v.get("ruleset", "v1")), None)
+                if other:
+                    o = sets[other]
+                    main_v["alt"] = {"ruleset": other, **{k: o.get(k) for k in ("direction", "strength", "vol", "playbook",
+                                                                                  "ideas", "best")}}
+                views[mode][sym] = main_v
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"{sym} {mode} view: {type(exc).__name__}: {exc}"[:200])
         sw = views["swing"].get(sym)
@@ -399,6 +415,9 @@ def main() -> int:
                + "".join(f"\n{m} {sym}: {v['direction']} {v['strength']} {v['score']:+.0f}; vol {v['vol']['state']}/"
                          f"{v['vol']['trend']}; gamma {v['gamma']['regime']}; IV {v['vol']['atm_iv'] or 0:.1f} RR {v.get('rr25') or 0:+.2f}; "
                          f"ideas {sum(1 for i in v['ideas'] if i['ok'])}/{len(v['ideas'])} best {v.get('best')}; "
+                         + (f"[{v['alt']['ruleset']}: {v['alt']['direction']} {(v['alt'].get('playbook') or {}).get('state', '-')} "
+                            f"ideas {sum(1 for i in v['alt']['ideas'] if i['ok'])}/{len(v['alt']['ideas'])} best {v['alt'].get('best')}]; "
+                            if v.get('alt') else "")
                          + "; ".join(f"{f['key']}={f['points']}" for f in v["factors"])
                          for m, vs in views.items() for sym, v in vs.items())
                + (f"\nTrend: " + "; ".join(f"{f['factor']}={f['reading']}({f['score']})" for f in trend["factors"])

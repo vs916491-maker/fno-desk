@@ -152,18 +152,21 @@ async function deleteWatch(id) {
 function istDate(d = new Date()) {
   return new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 10);   // UTC + 5:30
 }
-/* the n-th market day (Mon-Fri) after `from` (YYYY-MM-DD). NSE holidays are not counted. */
+/* NSE weekday holidays: keep in step with NSE_HOLIDAYS in desk/config.py */
+const NSE_HOLIDAYS = new Set(["2026-10-02", "2026-10-20", "2026-11-10", "2026-11-24", "2026-12-25"]);
+const isMarketDay = (d) => d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !NSE_HOLIDAYS.has(d.toISOString().slice(0, 10));
+/* the n-th market day after `from` (YYYY-MM-DD), skipping weekends and NSE holidays. */
 function marketDaysAfter(from, n) {
   const d = new Date(`${from}T12:00:00Z`);
   let left = n;
-  while (left > 0) { d.setUTCDate(d.getUTCDate() + 1); const wd = d.getUTCDay(); if (wd !== 0 && wd !== 6) left -= 1; }
+  while (left > 0) { d.setUTCDate(d.getUTCDate() + 1); if (isMarketDay(d)) left -= 1; }
   return d.toISOString().slice(0, 10);
 }
 const WATCH_DAYS = 3;
-/* the market day (Mon-Fri) before `day` (YYYY-MM-DD). */
+/* the market day before `day` (YYYY-MM-DD), skipping weekends and NSE holidays. */
 function prevMarketDay(day) {
   const d = new Date(`${String(day).slice(0, 10)}T12:00:00Z`);
-  do { d.setUTCDate(d.getUTCDate() - 1); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+  do { d.setUTCDate(d.getUTCDate() - 1); } while (!isMarketDay(d));
   return d.toISOString().slice(0, 10);
 }
 
@@ -951,9 +954,10 @@ async function viewChain(app) {
 const IDX_SESSIONS = 5;
 const legText = (l) => `${l.action === "BUY" ? "Buy" : "Sell"} ${l.type === "FUT" ? "futures" : `${fmt0(l.strike)} ${l.type}`}${l.synthetic ? " (synthetic)" : ""} @ ${fmt(l.ltp ?? l.entry)}${isNum(l.delta) && l.type !== "FUT" ? ` · Δ ${l.delta >= 0 ? "+" : ""}${l.delta.toFixed(2)}` : ""}`;
 const VOL_WORD = { cheap: "Cheap", normal: "Normal", rich: "Rich" };
+const PLAYBOOK_CLASS = { long_vol: "pos", pinned_sell: "pos", pinned_cheap: "neg", no_vol_edge: "muted" };
 const GAMMA_WORD = { range: "Range (pinning)", breakout_up: "Breakout up", breakout_down: "Breakout down", open: "Open" };
 const STRAT_NAME = { long_option: "Option buying", debit_spread: "Debit spread", credit_spread: "Credit spread",
-  fut_protect: "Futures + protective option", fut_cover: "Futures + covered option", iron_condor: "Iron condor",
+  fut_protect: "Futures + protective option", fut_cover: "Futures + covered option", fut_collar: "Futures collar", iron_condor: "Iron condor",
   strangle_dh: "Short strangle, delta-hedged", straddle_dh: "Long straddle, delta-hedged" };
 
 function edgeFactorTable(factors) {
@@ -1001,7 +1005,12 @@ async function viewSwing(app) {
   if (!d) return render(app, pageHead("Suggested index trades", null), h("p", { class: "empty" }, "No snapshot yet."));
   const mode = state.swingMode === "intraday" ? "intraday" : "swing";
   const lots = d.lot_sizes || {};
-  const sets = (d.views || {})[mode] || {};
+  const rsWant = state.swingRs || "site";
+  const sets0 = (d.views || {})[mode] || {};
+  // each view is the site's rule set; v.alt is the other one (shadow, 30 Nov 2026)
+  const sets = Object.fromEntries(Object.entries(sets0).map(([k, v]) =>
+    [k, rsWant !== "site" && v.alt && v.alt.ruleset === rsWant ? { ...v, ...v.alt } : v]));
+  const shownRs = (Object.values(sets)[0] || {}).ruleset || "v1";
   const took = (v, i) => idxTradeDialog({
     symbol: v.symbol, mode, strategy: i.strategy, name: i.name, source: "Suggested index trades",
     legs: i.legs.map((l) => ({ action: l.action, type: l.type, strike: l.strike, expiry: l.expiry, lots: 1, entry: l.ltp, basis: l.basis })),
@@ -1016,7 +1025,12 @@ async function viewSwing(app) {
     h("span", { class: "filter-label" }, "View"),
     h("select", { "aria-label": "Swing or Intraday", onchange: (e) => { state.swingMode = e.target.value; route(); } },
       h("option", { value: "swing", selected: mode === "swing" || null }, "Swing (up to 5 sessions, monthly chain)"),
-      h("option", { value: "intraday", selected: mode === "intraday" || null }, "Intraday (square off by 3:15 pm)")));
+      h("option", { value: "intraday", selected: mode === "intraday" || null }, "Intraday (square off by 3:15 pm)")),
+    h("span", { class: "filter-label" }, "Rules"),
+    h("select", { "aria-label": "Rule set", onchange: (e) => { state.swingRs = e.target.value; route(); } },
+      h("option", { value: "site", selected: rsWant === "site" || null }, "Current (v1, live since 23 Nov)"),
+      h("option", { value: "v2", selected: rsWant === "v2" || null }, "Trial (v2, shadow since 1 Dec)")),
+    h("span", { class: "muted", style: "font-size:13px" }, shownRs === "v2" ? "v2: volatility playbook, no new ideas before 10:00, direction at |score| ≥ 40. Logged in the Index Track Record next to v1; not yet the site's default." : ""));
 
   const section = (v) => {
     const vol = v.vol || {}, gm = v.gamma || {}, lv = v.levels || {};
@@ -1027,7 +1041,7 @@ async function viewSwing(app) {
         h("p", null, `Score ${v.score >= 0 ? "+" : ""}${v.score} of ±100 (Moderate ±30, Strong ±55); ${mode === "swing" ? "monthly" : "nearest"} expiry ${dayLabel(v.expiry)} (${v.dte}d)`)),
       h("div", { class: "stats" },
         stat("Spot / forward", fmt(v.spot), isNum(v.fwd) ? `Forward ${fmt(v.fwd)} (${v.fwd_src})` : null),
-        stat("ATM IV", isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–", isNum(vol.rv10) ? `10-day realised ${vol.rv10.toFixed(1)}%` : "Realised vol: needs more history"),
+        stat("ATM IV", isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–", isNum(vol.rv10) ? `Realised 5-day ${isNum(vol.rv5) ? vol.rv5.toFixed(1) + "%" : "–"} · 10-day ${vol.rv10.toFixed(1)}%` : "Realised vol: needs more history"),
         stat("India VIX", isNum(vol.vix) ? vol.vix.toFixed(2) : "–", [isNum(vol.vix_pct) ? `${pct(vol.vix_pct)} today` : null, isNum(vol.vix_rank) ? `rank ${Math.round(vol.vix_rank)}` : null].filter(Boolean).join(", ")),
         stat("Volatility", VOL_WORD[vol.state] || "–", vol.trend, "txt"),
         stat("Gamma", GAMMA_WORD[gm.regime] || "–", `Put wall ${fmt0(gm.put_wall)} · call wall ${fmt0(gm.call_wall)}`, "txt"),
@@ -1035,6 +1049,8 @@ async function viewSwing(app) {
         stat("Expected move", isNum(v.em) ? `±${fmt0(v.em)}` : "–", `${v.em_sessions} session${v.em_sessions > 1 ? "s" : ""}, from ATM IV`),
         stat("Futures", lv.state || "No data", lv.fut_ltp ? `${fmt(lv.fut_ltp)} (${pct(lv.fut_pct)})` : null, "txt")),
       h("p", { class: "note", style: "margin:8px 0 0" }, `${vol.note || ""} ${gm.note || ""}`),
+      v.playbook ? h("p", { style: "margin:8px 0 0" }, h("b", null, "Playbook: "), h("span", { class: PLAYBOOK_CLASS[v.playbook.state] || "" }, v.playbook.label), ` — ${v.playbook.note} `,
+        h("span", { class: "muted" }, `Long-volatility triggers ${v.playbook.n_triggers} of 4 (needs ${v.playbook.need})${(v.playbook.triggers || []).length ? ": " + v.playbook.triggers.join("; ") : ""}.`)) : null,
       (v.warnings || []).map((w) => h("div", { class: "banner" }, w)),
       h("div", { class: "section-head", style: "margin:14px 0 6px" }, h("h3", { style: "margin:0;font-size:15px" }, "Ideas"),
         h("p", null, "Best fit first; greyed ideas fail a check. Ideas that pass are logged in the Index Track Record.")),
@@ -1317,27 +1333,32 @@ async function viewIdxRecord(app) {
   let rows = [], loadErr = null;
   try { rows = await loadIdxIdeas(); } catch (e) { loadErr = e.message; }
   const mode = state.irMode || "all", sym = state.irSym || "all";
-  const shown = rows.filter((r) => (mode === "all" || r.mode === mode) && (sym === "all" || r.symbol === sym));
+  const rsOf = (r) => (r.info || {}).ruleset || "v1";
+  const rsSel = state.irRs || "v1", prim = state.irPrim || "all";
+  const base = rows.filter((r) => (mode === "all" || r.mode === mode) && (sym === "all" || r.symbol === sym)
+    && (prim === "all" || (r.info || {}).primary));
+  const shown = base.filter((r) => rsSel === "all" || rsOf(r) === rsSel);
   const done = shown.filter((r) => r.status === "closed" && isNum(+r.pnl_inr) && r.pnl_inr !== null);
   const openNow = shown.filter((r) => r.status === "open" || r.status === "pending");
   const agg = (list) => {
     const n = list.length, w = list.filter((r) => +r.pnl_inr > 0);
     const gain = w.reduce((a, r) => a + +r.pnl_inr, 0), loss = list.filter((r) => +r.pnl_inr <= 0).reduce((a, r) => a + +r.pnl_inr, 0);
     const rr = list.filter((r) => r.r_mult !== null && isNum(+r.r_mult));
-    return { n, win: n ? (w.length / n) * 100 : null, net: gain + loss, avg: n ? (gain + loss) / n : null,
+    const cost = list.reduce((a, r) => a + (+((r.info || {}).cost_inr) || 0), 0);
+    return { n, win: n ? (w.length / n) * 100 : null, net: gain + loss, avg: n ? (gain + loss) / n : null, cost, after: gain + loss - cost,
       pf: loss < 0 ? gain / Math.abs(loss) : null, r: rr.length ? rr.reduce((a, r) => a + +r.r_mult, 0) / rr.length : null };
   };
   const tot = agg(done);
-  const groupTable = (title, sub, keyFn, labelFn) => {
+  const groupTable = (title, sub, keyFn, labelFn, src = done) => {
     const g = {};
-    done.forEach((r) => { (g[keyFn(r)] ||= []).push(r); });
+    src.forEach((r) => { (g[keyFn(r)] ||= []).push(r); });
     const keys = Object.keys(g).sort((a, b) => g[b].length - g[a].length);
     if (!keys.length) return null;
     return h("section", null, h("div", { class: "section-head" }, h("h2", null, title), sub ? h("p", null, sub) : null),
       h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
-        h("thead", null, h("tr", null, ["Group", "Finished", "Win rate", "Avg ₹ / lot", "Total ₹ / lot", "Avg R", "Profit factor"].map((c, i) => h("th", { class: i === 0 ? "l" : null }, c)))),
+        h("thead", null, h("tr", null, ["Group", "Finished", "Win rate", "Avg ₹ / lot", "Total ₹ / lot", "After costs ₹", "Avg R", "Profit factor"].map((c, i) => h("th", { class: i === 0 ? "l" : null }, c)))),
         h("tbody", null, keys.map((k) => { const a = agg(g[k]); return h("tr", { style: "cursor:default" }, h("td", { class: "l name" }, labelFn(k)), h("td", null, a.n),
-          h("td", null, isNum(a.win) ? `${Math.round(a.win)}%` : "–"), h("td", { class: sign(a.avg) }, inr(a.avg)), h("td", { class: sign(a.net) }, inr(a.net)),
+          h("td", null, isNum(a.win) ? `${Math.round(a.win)}%` : "–"), h("td", { class: sign(a.avg) }, inr(a.avg)), h("td", { class: sign(a.net) }, inr(a.net)), h("td", { class: sign(a.after) }, inr(a.after)),
           h("td", { class: sign(a.r) }, isNum(a.r) ? a.r.toFixed(2) : "–"), h("td", null, isNum(a.pf) ? a.pf.toFixed(2) : "–")); }))))));
   };
   const seg = (k, cur, opts) => h("div", { class: "seg", role: "group" }, opts.map(([v, l]) =>
@@ -1349,27 +1370,34 @@ async function viewIdxRecord(app) {
       const live = r.status === "open";
       const pnl = r.status === "closed" ? +r.pnl_inr : live ? +r.last_pnl_inr : null;
       return h("tr", { style: "cursor:default" }, h("td", { class: "l" }, when(r.logged_ts)), h("td", { class: "l name" }, r.symbol), h("td", { class: "l" }, r.mode),
-        h("td", { class: "l name" }, r.name || STRAT_NAME[r.strategy], (r.info || {}).best ? h("span", { class: "flag fno" }, "Best fit") : null, h("small", null, legs(r)),
+        h("td", { class: "l name" }, r.name || STRAT_NAME[r.strategy], (r.info || {}).best ? h("span", { class: "flag fno" }, "Best fit") : null,
+          (r.info || {}).primary ? h("span", { class: "flag" }, "Primary") : null, h("span", { class: "muted", style: "font-size:12px" }, ` ${rsOf(r)}`), h("small", null, legs(r)),
           (r.hedges || []).length ? h("small", null, `${r.hedges.length} delta hedge${r.hedges.length > 1 ? "s" : ""}`) : null),
         h("td", { class: "l name" }, r.bias === "NEUTRAL" ? "No direction" : sideTag(r.bias), r.strength ? ` ${r.strength}` : "", h("small", null, `${isNum(+r.score) ? `${+r.score > 0 ? "+" : ""}${r.score}` : ""} · vol ${(r.info || {}).vol || "–"} · gamma ${(r.info || {}).gamma || "–"}`)),
         h("td", { class: "l" }, r.entry_ts ? when(r.entry_ts) : "–"),
         h("td", { class: "l" }, r.status === "closed" ? `${r.exit_reason} ${when(r.exit_ts)}` : r.status === "void" ? h("span", { class: "muted" }, `void: ${r.exit_reason || ""}`) : live ? `open (${when(r.last_ts)})` : "waiting for the next snapshot"),
-        h("td", { class: sign(pnl) }, isNum(pnl) ? inr(pnl) : "–"), h("td", null, r.status === "closed" && r.r_mult !== null ? (+r.r_mult).toFixed(2) : "–"));
+        h("td", { class: sign(pnl) }, isNum(pnl) ? inr(pnl) : "–", r.status === "closed" && isNum(+((r.info || {}).cost_inr)) ? h("small", null, `costs ${inr(+r.info.cost_inr)}`) : null), h("td", null, r.status === "closed" && r.r_mult !== null ? (+r.r_mult).toFixed(2) : "–"));
     })));
   render(app,
     pageHead("Index track record", "Every Suggested index trades idea that passed its checks, filled at the next 15-minute snapshot and closed by its own rules"),
     loadErr ? h("div", { class: "banner" }, `Could not load: ${loadErr}`) : null,
     h("div", { class: "filters" }, seg("irMode", mode, [["all", "All"], ["swing", "Swing"], ["intraday", "Intraday"]]),
+      seg("irRs", rsSel, [["v1", "Rules v1"], ["v2", "Rules v2"], ["all", "Both"]]),
+      seg("irPrim", prim, [["all", "All ideas"], ["primary", "Primary only"]]),
       h("select", { "aria-label": "Index", onchange: (e) => { state.irSym = e.target.value; route(); } },
         [["all", "All indices"], ...SYMS.map((s2) => [s2, s2])].map(([v, l]) => h("option", { value: v, selected: v === sym || null }, l)))),
-    h("p", { class: "note" }, "One entry per day, mode, index, strategy and direction (not again while the same one is open). Filled at the next snapshot's prices, so there is no look-ahead. Closed at the stop or target (P&L per unit, or spot for the futures ideas), the time exit (intraday 3:15 pm; swing after 5 sessions or the day before expiry) or expiry. Delta-hedged ideas add a futures hedge at the forward price whenever the net delta passes ±0.25. Checked only every 15 minutes, so exits can be worse than their level. P&L is per 1 lot, before costs."),
+    h("p", { class: "note" }, "One entry per day, mode, index, strategy and direction (not again while the same one is open). Filled at the next snapshot's prices, so there is no look-ahead. Closed at the stop or target (P&L per unit, or spot for the futures ideas), the time exit (intraday 3:15 pm; swing after 5 sessions or the day before expiry) or expiry. Delta-hedged ideas add a futures hedge at the forward price whenever the net delta passes ±0.25. Checked only every 15 minutes, so exits can be worse than their level. P&L is per 1 lot; \"after costs\" takes off approximate brokerage, STT, exchange charges, stamp duty and GST (desk/costs.py). Rules v1 = live since 23 Nov; v2 = the reviewed rules, logged alongside from 1 Dec 2026 (shadow). Primary = the first idea logged each day for an index, mode and direction (one bet per view; the others are the same bet in another structure). Ideas from 24 Nov 2026 (exchange holiday, frozen prices) are void."),
     h("div", { class: "stats" },
       stat("Finished ideas", tot.n, `${openNow.length} open or waiting`),
       stat("Win rate", isNum(tot.win) ? `${Math.round(tot.win)}%` : "–"),
       stat("Average ₹ / lot", inr(tot.avg), null, sign(tot.avg)),
       stat("Total ₹ / lot", tot.n ? inr(tot.net) : "–", "Sum over finished ideas", sign(tot.net)),
+      stat("After costs ₹", tot.n ? inr(tot.after) : "–", tot.n ? `costs ${inr(tot.cost)}` : null, sign(tot.after)),
       stat("Average R", isNum(tot.r) ? tot.r.toFixed(2) : "–", "P&L ÷ risk to the stop"),
       stat("Profit factor", isNum(tot.pf) ? tot.pf.toFixed(2) : "–")),
+    groupTable("By rule set", "v1 (live) vs v2 (shadow, from 1 Dec 2026), same filters except the rule-set switch", (r) => rsOf(r), (k) => (k === "v2" ? "v2 (reviewed rules)" : "v1 (live since 23 Nov)"),
+      base.filter((r) => r.status === "closed" && isNum(+r.pnl_inr) && r.pnl_inr !== null)),
+    groupTable("Primary idea vs the stacked ones", "Primary = first idea of the day per index, mode and direction", (r) => ((r.info || {}).primary ? "p" : "o"), (k) => (k === "p" ? "Primary" : "Same view, other structure")),
     groupTable("By strategy", "Which structures work", (r) => `${r.strategy}|${r.mode}`, (k) => { const [st, md] = k.split("|"); return `${STRAT_NAME[st] || st} · ${md}`; }),
     groupTable("Best fit vs the others", "Was the top-ranked idea better?", (r) => ((r.info || {}).best ? "best" : "other"), (k) => (k === "best" ? "Best fit" : "Other ideas that passed")),
     groupTable("By volatility regime", null, (r) => (r.info || {}).vol || "–", (k) => VOL_WORD[k] || k),
@@ -1879,17 +1907,34 @@ function viewReadme(app) {
         "Each factor is −1 to +1; points = factor × weight, rescaled when a factor has no data yet. Moderate at ±30, Strong at ±55. A direction also needs price to agree: momentum or structure at least 0.15 the same way; otherwise the view stays neutral (\"positions lean … but price has not moved\").",
         "Volatility: three votes — India VIX (≤13 cheap, ≥18 rich), ATM IV vs 10-day realised volatility (below 0.9× cheap, above 1.25× rich), VIX rank once 20 sessions are stored (≤25 cheap, ≥75 rich). Expanding when ATM IV rises 0.5 vol point in the window or India VIX is up 3%+ today; contracting the mirror.",
         "Gamma regime: spot between the put and call gamma walls with the walls within 2.5 expected moves = range (moves tend to stall); spot beyond the earlier wall = breakout (writers covering adds to the move); otherwise open.",
+        "Intraday comparisons (IV, skew, gamma walls) never use the 09:15 snapshot (wide opening quotes); the first reference is 09:30 (30 Nov 2026). No snapshots, ideas or session counts on NSE holidays (list in desk/config.py; 24 Nov 2026 ran on frozen prices before it existed and its ideas are void).",
+      ]),
+      h("h3", { class: "readme-h" }, "Rule sets: v1 (live) and v2 (trial, from 1 Dec 2026)"),
+      list([
+        "After the Index Track Record review of 30 Nov 2026 (project doc fno-desk-index-record-review-2026-11-30), the reviewed rules run as rule set v2 next to the rules live since 23 Nov (v1). Every snapshot computes both; both are logged in the Index Track Record (tagged v1 / v2) so they can be compared on new data. The site shows v1; the Rules dropdown on this tab shows v2. Switch the default (SITE_RULESET in desk/config.py) once a week of results holds up.",
+        "v2 differs from v1 in five ways: (1) a direction needs |score| ≥ 40 (v1: 30); (2) no new ideas before 10:00; (3) IV is judged against the lower of 5-day and 10-day realised volatility (v1: 10-day), so a market that has gone quiet does not make options look cheap on last week's movement; (4) the volatility playbook below; (5) no intraday iron condor or short strangle on a monthly chain. v2 also adds the futures collar.",
+      ]),
+      h("h3", { class: "readme-h" }, "Volatility playbook (v2 only)"),
+      list([
+        "Option buying should not be the default: time decay eats it unless a move is likely. So buying needs at least 2 of 4 long-volatility triggers: (a) a gamma breakout; (b) VIX rank 20 or lower (VIX 13 or lower until 20 sessions are stored) and 5-day realised volatility above 10-day; (c) a known event inside the hold (RBI policy etc., list in desk/config.py; 5 sessions ≈ 7 days for swing, today for intraday); (d) spot within 0.3% of a gamma wall that has moved since the earlier reading.",
+      ]),
+      tbl(["Playbook", "When", "What passes"], [
+        ["Long volatility", "2+ triggers", "Option buying, long straddle, debit spreads, futures ideas"],
+        ["Pinned: sell premium", "Spot inside the gamma walls (range), volatility not expanding, IV ≥ realised or VIX rank > 30", "Iron condor with the short strikes at the gamma walls (wings 0.4× the expected move further out), credit spreads; option buying and straddles fail; debit spreads and futures + protective option stay (blocking them removed small winners in the backtest)"],
+        ["No trade", "Pinned, but IV below realised and VIX rank ≤ 30, and fewer than 2 triggers", "Nothing: every idea fails a check"],
+        ["No volatility edge", "Not pinned, fewer than 2 triggers", "Debit spread, futures + protective option, futures collar, futures + covered option; option buying and straddles fail"],
       ]),
       h("h3", { class: "readme-h" }, "3. Ideas (strikes picked by delta)"),
       tbl(["Idea", "When it fits", "Exit"], [
-        ["Option buying (delta 0.55)", "A direction; IV not rich and not falling", "Stop 30% of the premium (intraday 25%), target 1.5× that"],
+        ["Option buying (delta 0.55)", "A direction; IV not rich and not falling; v2 also needs 2+ long-volatility triggers", "Stop 30% of the premium (intraday 25%), target 1.5× that"],
         ["Debit spread (buy 0.55, sell 0.25)", "A direction; best when Moderate or IV is rich", "Stop 40% of the debit, target 1.5× that (max 90% of the width)"],
         ["Credit spread (sell 0.30, buy 0.12)", "A direction; IV not cheap and not expanding; credit ≥ 20% of the width; short strike behind the gamma wall", "Take 50% of the credit; stop at a loss of 1× the credit"],
         ["Futures + protective option (0.30)", "A direction, mainly Strong; the hedge's time decay over the hold (1 day intraday, 7 days swing) ≤ 15% of the expected move", "Stop on spot 0.6× (intraday 0.5×) the expected move, target 1.5× that"],
         ["Futures + covered option (0.30)", "A direction with rich IV, not expanding", "Same spot stop / target"],
+        ["Futures collar (buy 0.30 hedge, sell 0.30 cover; v2 only)", "A direction without a long-volatility trigger: the sold option pays for the hedge, so time decay is small", "Same spot stop / target"],
         ["Iron condor (sell 0.20, wings 0.07)", "No direction; IV not cheap, not expanding; no gamma breakout", "Take 50% of the credit; stop at 1× the credit"],
         ["Short strangle + wings, delta-hedged (0.25 / 0.05)", "No direction; IV rich, not expanding; no breakout", "As the condor; hedge with futures when |net delta| > 0.25 per lot"],
-        ["Long straddle, delta-hedged", "IV cheap, or volatility expanding, or a gamma breakout", "+25% / −20% of the debit (hedge P&L counts); hedge when |net delta| > 0.25"],
+        ["Long straddle, delta-hedged", "IV cheap, volatility expanding or a gamma breakout; v2 also needs 2+ long-volatility triggers", "+25% / −20% of the debit (hedge P&L counts); hedge when |net delta| > 0.25"],
       ]),
       list([
         "Every idea shows its legs with delta, net debit or credit, position Greeks per lot, maximum profit and loss and breakevens at expiry, and its checks. Ideas are ranked by fit; \"Best fit\" is the top one that passes. SENSEX futures legs use a synthetic future (ATM call bought, put sold), since there is no public SENSEX futures feed.",
@@ -1903,7 +1948,8 @@ function viewReadme(app) {
       list([
         "Logged the first time it appears: one per day, mode, index, strategy and direction, and not again while the same one is still open.",
         "Filled at the next 15-minute snapshot's prices (no look-ahead), marked every 15 minutes from the chain, and closed by its own rules: stop / target (P&L per unit, or spot for the futures ideas), time exit, or expiry. Delta-hedged ideas add a futures hedge at the forward price whenever the net delta passes ±0.25.",
-        "P&L is per 1 lot, before costs. R = P&L ÷ risk to the stop. Exits are only checked every 15 minutes, so they can be worse than the level. An idea whose legs have no price at the fill is void.",
+        "P&L is per 1 lot. \"After costs\" takes off approximate round-trip charges (brokerage ₹20 an order, STT, exchange charges, stamp duty, GST; desk/costs.py, CHG_* in desk/config.py), worked out when an idea closes (30 Nov 2026; older ideas back-filled). R = P&L ÷ risk to the stop. Exits are only checked every 15 minutes, so they can be worse than the level. An idea whose legs have no price at the fill is void.",
+        "Each rule set (v1, v2) is logged separately, with its own entry per day, mode, index, strategy and direction. Primary = the first idea logged that day for an index, mode, direction and rule set; the rest are the same bet in another structure. Read \"Primary only\" for one bet per view, and \"By rule set\" to compare v1 with v2.",
       ])),
 
     sec("Intraday trend scale (F&O index analysis)", "Every index; follows the card you click",

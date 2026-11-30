@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 
-from . import config
+from . import config, costs
 
 
 def _sign(l) -> int:
@@ -31,14 +31,14 @@ def _sign(l) -> int:
 def add_sessions(d: date, n: int) -> date:
     while n > 0:
         d += timedelta(days=1)
-        if d.weekday() < 5:
+        if config.is_trading_day(d):
             n -= 1
     return d
 
 
 def prev_session(d: date) -> date:
     d -= timedelta(days=1)
-    while d.weekday() >= 5:
+    while not config.is_trading_day(d):
         d -= timedelta(days=1)
     return d
 
@@ -109,33 +109,55 @@ def _value(sym, legs, hedges, mk: Marker, hedge_px: float | None):
     return pnl, delta, hedge_px
 
 
+def _rs(key: str) -> str:
+    """Rule set from an index_ideas key: v1 keys have no suffix (format kept from 23 Nov), others end in |v2 etc."""
+    tail = str(key).rsplit("|", 1)[-1]
+    return tail if tail.startswith("v") and tail[1:].isdigit() else "v1"
+
+
 def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
-    """Insert ideas that pass their checks (status pending, filled at the next snapshot)."""
+    """Insert ideas that pass their checks (status pending, filled at the next snapshot).
+    Every rule set is logged (30 Nov 2026): a view's "alt" (the other rule set) is logged next to it, tagged
+    info.ruleset. The first idea logged each day for a mode / index / direction / rule set is the "primary" one
+    (info.primary): the record can then be read one bet per view instead of every structure stacked on it."""
     try:
-        live = db.select("index_ideas", {"status": "in.(pending,open)", "select": "mode,symbol,strategy,bias"})
+        live = db.select("index_ideas", {"status": "in.(pending,open)", "select": "mode,symbol,strategy,bias,key"})
+        today = db.select("index_ideas", {"day": f"eq.{day_s}", "select": "mode,symbol,bias,key"})
     except Exception:  # noqa: BLE001
-        live = []
-    busy = {(r["mode"], r["symbol"], r["strategy"], r["bias"]) for r in live}
-    rows = []
+        live, today = [], []
+    busy = {(r["mode"], r["symbol"], r["strategy"], r["bias"], _rs(r["key"])) for r in live}
+    seen = {(r["mode"], r["symbol"], r["bias"], _rs(r["key"])) for r in today}
+    allv = []
     for v in views:
+        allv.append(v)
+        if v.get("alt"):
+            allv.append({**v, **v["alt"]})
+    rows = []
+    for v in allv:
+        rs = v.get("ruleset") or "v1"
         ideas = v.get("ideas") or []
         best = next((i for i in ideas if i["ok"]), None)
         for i in ideas:
             if not i["ok"]:
                 continue
-            k = (v["mode"], v["symbol"], i["strategy"], i["bias"])
+            k = (v["mode"], v["symbol"], i["strategy"], i["bias"], rs)
             if k in busy:
                 continue
             busy.add(k)
+            view_k = (v["mode"], v["symbol"], i["bias"], rs)
+            primary = view_k not in seen
+            seen.add(view_k)
             rows.append({
-                "key": f"{day_s}|{v['mode']}|{v['symbol']}|{i['strategy']}|{i['bias']}",
+                "key": f"{day_s}|{v['mode']}|{v['symbol']}|{i['strategy']}|{i['bias']}" + ("" if rs == "v1" else f"|{rs}"),
                 "day": day_s, "mode": v["mode"], "symbol": v["symbol"], "strategy": i["strategy"],
                 "name": i["name"], "bias": i["bias"], "score": v["score"], "strength": v["strength"] or None,
                 "logged_ts": ts, "status": "pending", "lot_size": lots.get(v["symbol"]),
                 "legs": [{k2: l[k2] for k2 in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k2) is not None}
                          for l in i["legs"]],
                 "rules": {**i["rules"], "time_exit": time_exit(v["mode"], date.fromisoformat(day_s), date.fromisoformat(v["expiry"]))},
-                "info": {"best": best is i, "fit": i["fit"], "group": i["group"], "vol": v["vol"]["state"],
+                "info": {"ruleset": rs, "primary": primary,
+                         "playbook": (v.get("playbook") or {}).get("state") if rs != "v1" else None,
+                         "best": best is i, "fit": i["fit"], "group": i["group"], "vol": v["vol"]["state"],
                          "vol_trend": v["vol"]["trend"], "gamma": v["gamma"]["regime"], "spot": v["spot"],
                          "expiry": v["expiry"], "net": i["net"], "net_kind": i["net_kind"],
                          "max_loss": i["max_loss"], "max_profit": i["max_profit"],
@@ -208,8 +230,10 @@ def update_ideas(db, mk: Marker, spots: dict, now: datetime) -> dict:
             reason = "expiry"
         if reason:
             risk = abs(float(rules.get("stop_pnl") or 0)) or None
+            chg = costs.idea_charges(legs, vals.get("hedges", hedges), lot, hedge_px)
             vals.update({"status": "closed", "exit_ts": ts, "exit_reason": reason, "pnl_pts": round(pnl, 2),
-                         "pnl_inr": round(inr, 2), "r_mult": round(pnl / risk, 2) if risk else None, "exit_spot": sp})
+                         "pnl_inr": round(inr, 2), "r_mult": round(pnl / risk, 2) if risk else None, "exit_spot": sp,
+                         "info": {**(r.get("info") or {}), "cost_inr": chg, "net_inr": round(inr - chg, 2)}})
             out["closed"] += 1
         else:
             out["open"] += 1

@@ -509,9 +509,9 @@ def main() -> int:
     if args.at:
         args.dry = args.force = True
         now = datetime.fromisoformat(args.at)
-    if not args.force and (now.weekday() >= 5 or not ("10:10" <= now.strftime("%H:%M") <= "15:59")):
+    if not args.force and (not config.is_trading_day(now) or not ("10:10" <= now.strftime("%H:%M") <= "15:59")):
         print(f"{now:%a %H:%M} IST: outside scan hours.")
-        if now.weekday() < 5 and "09:15" <= now.strftime("%H:%M") <= "15:59":
+        if config.is_trading_day(now) and "09:15" <= now.strftime("%H:%M") <= "15:59":
             quick_trade_prices(now)      # Run scan before 10:10: still refresh your open trades
         return 0
     db = store.connect()
