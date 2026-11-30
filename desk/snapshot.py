@@ -263,14 +263,22 @@ def main() -> int:
                 v["levels"] = lvc
                 # both rule sets every snapshot (30 Nov 2026): v1 = rules live since 23 Nov, v2 = reviewed rules;
                 # both are logged in the Index Track Record, the site shows config.SITE_RULESET
-                sets = {"v1": v, "v2": edge.view_v2(v, t)}
-                for rs, vv in sets.items():
-                    vv["ideas"] = strategies.build_ideas(vv, g, info, fut, lvc, t, ruleset=rs)
-                    vv["best"] = next((i["strategy"] for i in vv["ideas"] if i["ok"]), None)
-                main_v, other = sets[config.SITE_RULESET], [k for k in sets if k != config.SITE_RULESET][0]
-                o = sets[other]
-                main_v["alt"] = {"ruleset": other, **{k: o.get(k) for k in ("direction", "strength", "vol", "playbook",
-                                                                              "ideas", "best")}}
+                sets = {"v1": v}
+                v["ideas"] = strategies.build_ideas(v, g, info, fut, lvc, t, ruleset="v1")
+                v["best"] = next((i["strategy"] for i in v["ideas"] if i["ok"]), None)
+                try:                       # a v2 failure must never take the v1 view down
+                    v2 = edge.view_v2(v, t)
+                    v2["ideas"] = strategies.build_ideas(v2, g, info, fut, lvc, t, ruleset="v2")
+                    v2["best"] = next((i["strategy"] for i in v2["ideas"] if i["ok"]), None)
+                    sets["v2"] = v2
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"{sym} {mode} rule set v2: {type(exc).__name__}: {exc}"[:200])
+                main_v = sets.get(config.SITE_RULESET, v)
+                other = next((k for k in sets if k != main_v.get("ruleset", "v1")), None)
+                if other:
+                    o = sets[other]
+                    main_v["alt"] = {"ruleset": other, **{k: o.get(k) for k in ("direction", "strength", "vol", "playbook",
+                                                                                  "ideas", "best")}}
                 views[mode][sym] = main_v
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"{sym} {mode} view: {type(exc).__name__}: {exc}"[:200])
