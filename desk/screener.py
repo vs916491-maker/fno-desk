@@ -645,6 +645,19 @@ def main() -> int:
         problems.append(f"base breakout rules failed: {exc}"[:240])
         traceback.print_exc()
 
+    # stock rule set v2 in shadow (30 Nov 2026): a verdict on every setup, logged with it; the lists stay v1
+    market = None
+    try:
+        market = signals.market_state(db, today)
+        for lst in bb.values():
+            for x in lst:
+                if isinstance(x, dict) and x.get("side"):
+                    x["v2"] = signals.v2_check(x["side"], x.get("state"), x.get("info") or {}, market)
+        if market is None:
+            problems.append("rule set v2: no Nifty closes in ss_records (market checks skipped)")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"rule set v2: {exc}"[:200])
+
     closed = 0
     if not args.dry:
         try:
@@ -661,7 +674,7 @@ def main() -> int:
                       "futures_minutes": max(0, int((now - now.replace(hour=9, minute=15, second=0, microsecond=0)).total_seconds() // 60))}
                      if last_completed is not None and last_completed.date() < now.date() and now.weekday() < 5
                      and now.strftime("%H:%M") >= "09:15" else None),
-           "regime": extras.get("regime"), "fo_ban": sorted(banned),
+           "regime": extras.get("regime"), "fo_ban": sorted(banned), "market": market,
            # new rules (6 Nov 2026): the two screener tabs. "ideas"/"others" above are the old
            # 50 EMA cross rules, kept for the Track record only.
            "pa": {"ideas": bb["pa"], "others": bb["chart_rejected"]},

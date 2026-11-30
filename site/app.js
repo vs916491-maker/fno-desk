@@ -546,6 +546,9 @@ async function viewStocks(app) {
     h("div", { class: "parts" }, Object.keys(W).map((k) => part((x.kind === "rejection" && REJ_LABEL[k]) || (x.kind === "shakeout" && SHK_LABEL[k]) || PART_LABEL[k], (x.scoring[k] || 0) / W[k] * 100, `${Math.round(x.scoring[k] || 0)}/${W[k]}`))),
     x.sector ? h("div", { class: "meta" }, `${x.sector} sector is ${x.sector_quadrant || "leading"} on the Sector Strength RRG`) : null,
     warnList(x.warnings),
+    x.v2 ? h("div", { class: "meta", title: "Trial rule set v2 (shadow since 1 Dec 2026): logged in Stock Track Records next to the current rules" },
+      h("b", null, "Trial rules v2: "), x.v2.pass ? h("span", { class: "pos" }, x.v2.market_chop ? "passes (market choppy: logged only)" : "passes")
+        : h("span", { class: "neg" }, `skips: ${x.v2.fails.join(", ")}`)) : null,
     h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(x) }, "I took this trade"),
       h("button", { class: "btn small", type: "button", onclick: () => watch(x) }, "Move to watchlist"))));
 
@@ -1742,6 +1745,18 @@ async function viewRecord(app) {
     ["Base 3 passed: Shorts", null, b3Ok.filter((r) => r.side === "Short")],
     ["Base 1–2 breakouts (live rules)", "For comparison", pa.filter(isBase)],
   ];
+  // stock rule set v2 (shadow from 1 Dec 2026): a verdict stored on every signal (info.v2); 6-30 Nov was back-filled
+  // and is the data the rules were chosen on, so the live test is the rows from 1 Dec
+  const V2_START = "2026-12-01";
+  const v2 = (r) => info(r).v2 || null;
+  const live = (r) => String(r.signal_time) >= V2_START, past = (r) => !live(r);
+  const v2Sets = (when, label) => [["pa", pa], ["po", po]].flatMap(([k, list]) => {
+    const l = list.filter(when).filter((r) => v2(r));
+    return [[`${RULE_NAME[k]}: current rules (v1)`, label, l],
+      [`${RULE_NAME[k]}: v2 passes`, "Skips choppy, against the daily trend, flat EMA, results soon, against Nifty vs its 20-day average", l.filter((r) => v2(r).pass)],
+      [`${RULE_NAME[k]}: v2 passes, calm market`, "Also Nifty's 10-day efficiency ratio ≥ 0.30 (logged only)", l.filter((r) => v2(r).pass_calm)],
+      [`${RULE_NAME[k]}: v2 skips`, "What v2 leaves out", l.filter((r) => !v2(r).pass)]];
+  });
   const aPA = agg(pa), aPO = agg(po);
   const unclearN = shown.filter((r) => res(r) === "unclear").length;
   const openN = shown.filter((r) => !res(r) && !r.done).length;
@@ -1783,6 +1798,8 @@ async function viewRecord(app) {
     pageHead("Stock track records", LIVE ? "Every Price Action and Price+OI signal, logged automatically (index ideas: Index Track Record)" : "Preview: sample data"),
     h("p", { class: "intro" }, "Each idea is saved the first time a scan lists it, with its setup, score parts and warnings. Price+OI also saves setups that futures OI did not confirm, and Price Action saves rejections and shakeouts that failed their checks. Later scans fill in what happened from the entry candle's open: the trade exits at the stop, at the 1:2 target, or at the close of the 5th session. If one candle reaches both the stop and the target, the order is unknown, so the signal is marked Unclear and left out of the averages. R = result ÷ the risk to the stop (target +2R, stop −1R). Net % is after 0.1% costs. Reached 1R = the trade was at least 1R in profit at some point. Greyed rows have fewer than 20 finished signals: too few to judge. Base 3 (the third base after the EMA cross) is logged here only, for testing; it is not on the screener."),
     shown.length ? stats : h("p", { class: "empty" }, "No signals logged yet. New signals appear with the next stock scan."),
+    all.length ? groupTable("Trial rules v2 vs current (new data, from 1 Dec 2026)", "The live test: same signals, v2 keeps only those that pass its filters. Compare Avg net % and Avg R once each group has 20+ finished", v2Sets(live, "From 1 Dec")) : null,
+    all.length ? groupTable("Trial rules v2 on 6–30 Nov (the data they were chosen on)", "In-sample: shows what the rules were built on, not proof", v2Sets(past, "6–30 Nov")) : null,
     all.length ? groupTable("Price Action", "Chart only. Stop, 1:2 target or 5 sessions", paSets) : null,
     all.length ? groupTable("Price+OI", "Chart + futures OI. Stop, 1:2 target or 5 sessions", poSets) : null,
     pa.length ? groupTable("Price Action details", "Which kind of setup works", paDetail) : null,
@@ -1880,6 +1897,7 @@ function viewReadme(app) {
     sec("Stock Track Records", "Signal log: Price Action and Price+OI only (since 7 Nov 2026)",
       list([
         "Every idea from both tabs is saved the first time a scan lists it, with its setup, score parts and warnings; Price+OI also saves setups that OI did not confirm, and Price Action saves rejections and shakeouts that failed their checks.",
+        "Trial rule set v2 (shadow from 1 Dec 2026, after the Stock Track Records review of 30 Nov): every setup gets a v2 verdict, shown as a line on its card and saved with the signal; the lists themselves still follow the current rules. v2 skips a setup that is choppy (3+ crosses of the 50 EMA in ~3 sessions), against its daily trend (price vs its 20-day average), on a flat 50 EMA, with results within 5 sessions, or against the market (no shorts while Nifty 50 closed above its 20-day average the day before, no longs while below). It also notes a choppy market (Nifty's 10-day efficiency ratio under 0.30: net move ÷ the sum of daily moves), logged only. On 6–30 Nov these filters lifted Price Action from −0.25% to about +0.5% a trade, but that is the data they were chosen on; Stock Track Records compares v1 and v2 on new signals from 1 Dec.",
         "Later scans fill in the result from the entry candle's open: the stop, the 1:2 target, or the close of the 5th session, whichever comes first. If one candle reaches both the stop and the target, the order is unknown: the signal is marked Unclear and left out of win rate, R and profit factor.",
         "Base 3 (logged only, 7 Nov 2026): the third base after the EMA cross is not on the screener, but it is saved with the Price Action score and judged here. Passed = tight base (range at most 0.8× the average daily range), breakout volume at or above the usual for that hour, the sector boost on, and the close within 5% of the 50 EMA. Setups that miss a condition are saved too, to see whether the conditions matter. Shown on the screener only if the results hold up.",
         "R = result ÷ risk to the stop (target +2R, stop −1R). Net % is after 0.1% costs. Reached 1R = at least 1R in profit at some point. Groups with fewer than 20 finished signals are greyed out.",
