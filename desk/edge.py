@@ -166,7 +166,9 @@ def _hist_ref(mode, hist, now):
     day = pd.Timestamp(now).normalize()
     if mode == "intraday":
         t0 = pd.Timestamp(now) - pd.Timedelta(minutes=config.SKEW_LOOKBACK_MIN)
-        d = h[(h.ts >= day) & (h.ts <= t0 + pd.Timedelta(minutes=5))]
+        hh, mm = (int(x) for x in config.VOL_REF_FROM.split(":"))
+        start = day + pd.Timedelta(hours=hh, minutes=mm)      # opening quotes are wide: never compare with 09:15
+        d = h[(h.ts >= start) & (h.ts <= t0 + pd.Timedelta(minutes=5))]
         return None if d.empty else d.iloc[-1]
     d = h[h.ts < day]
     return None if d.empty else d.iloc[-1]
@@ -211,9 +213,13 @@ def realised_vol(closes: pd.Series | None, n: int) -> float | None:
     return float(r.std(ddof=1) * math.sqrt(config.TRADING_DAYS) * 100) if len(r) >= 5 else None
 
 
-def vol_regime(mode, atm_iv, ref, vix, rv, vix_days: pd.Series | None) -> dict:
+def vol_regime(mode, atm_iv, ref, vix, rv10, vix_days: pd.Series | None, rv5: float | None = None) -> dict:
     v, vpct = (vix or {}).get("last"), (vix or {}).get("pchange")
     votes, notes = 0, []
+    # realised vol that IV is judged against: the lower of 5- and 10-day (30 Nov 2026), so a quieting
+    # market does not make options look cheap on last week's movement
+    rv = min(x for x in (rv5, rv10) if x is not None) if config.RV_FORECAST == "min" and (rv5 or rv10) else rv10
+    rv_word = ("5-day" if rv == rv5 and rv != rv10 else "10-day") + " realised"
     if v is not None:
         if v <= config.VIX_LOW:
             votes -= 1
@@ -227,10 +233,10 @@ def vol_regime(mode, atm_iv, ref, vix, rv, vix_days: pd.Series | None) -> dict:
     if ivrv is not None:
         if ivrv < config.IVRV_CHEAP:
             votes -= 1
-            notes.append(f"IV {atm_iv:.1f}% is below 10-day realised {rv:.1f}% (cheap)")
+            notes.append(f"IV {atm_iv:.1f}% is below {rv_word} {rv:.1f}% (cheap)")
         elif ivrv > config.IVRV_RICH:
             votes += 1
-            notes.append(f"IV {atm_iv:.1f}% is well above 10-day realised {rv:.1f}% (rich)")
+            notes.append(f"IV {atm_iv:.1f}% is well above {rv_word} {rv:.1f}% (rich)")
         else:
             notes.append(f"IV {atm_iv:.1f}% vs realised {rv:.1f}% (fair)")
     rank = None
@@ -252,7 +258,57 @@ def vol_regime(mode, atm_iv, ref, vix, rv, vix_days: pd.Series | None) -> dict:
     if trend != "steady":
         notes.append(f"volatility {trend}")
     return {"state": state, "trend": trend, "votes": votes, "vix": v, "vix_pct": vpct, "atm_iv": atm_iv,
-            "rv10": rv, "iv_rv": ivrv, "vix_rank": rank, "d_iv": d_iv, "note": "; ".join(notes) + "."}
+            "rv10": rv10, "rv5": rv5, "rv": rv, "iv_rv": ivrv, "vix_rank": rank, "d_iv": d_iv,
+            "note": "; ".join(notes) + "."}
+
+
+def playbook(mode: str, spot: float, vol: dict, gam: dict, now: datetime) -> dict:
+    """Which family of ideas the market supports (30 Nov 2026).
+
+    long_vol      2+ long-volatility triggers: option buying, long straddle, debit spreads
+    pinned_sell   spot inside the gamma walls, volatility not expanding, IV >= realised or VIX rank > 30:
+                  iron condor at the walls, credit spreads
+    pinned_cheap  pinned, but IV is too cheap to sell and there is no trigger to buy: no trade
+    no_vol_edge   neither: directional ideas without long volatility (debit spread, futures + covered option / collar)
+    """
+    trig = []
+    if str(gam.get("regime", "")).startswith("breakout"):
+        trig.append("gamma breakout")
+    rank, vix, rv5, rv10 = vol.get("vix_rank"), vol.get("vix"), vol.get("rv5"), vol.get("rv10")
+    low = (rank <= config.LV_VIX_RANK_MAX) if rank is not None else (vix is not None and vix <= config.VIX_LOW)
+    if low and rv5 is not None and rv10 is not None and rv5 > rv10:
+        trig.append(f"{'VIX rank ' + format(rank, '.0f') if rank is not None else 'VIX ' + format(vix, '.1f')} low and 5-day realised {rv5:.1f}% > 10-day {rv10:.1f}%")
+    d0 = now.date()
+    days = config.LV_EVENT_DAYS[mode]
+    ev = [f"{n} {k}" for k, n in sorted(config.EVENT_DATES.items())
+          if 0 <= (datetime.strptime(k, "%Y-%m-%d").date() - d0).days <= days]
+    if ev:
+        trig.append("event: " + ", ".join(ev))
+    cw, pw, cw0, pw0 = gam.get("call_wall"), gam.get("put_wall"), gam.get("call_wall_ref"), gam.get("put_wall_ref")
+    for w, w0, nm in ((cw, cw0, "call"), (pw, pw0, "put")):
+        if w and w0 and w != w0 and abs(spot - w) / spot * 100 <= config.LV_WALL_NEAR_PCT:
+            trig.append(f"spot at the shifting {nm} wall {w:,.0f} (was {w0:,.0f})")
+            break
+    n = len(trig)
+    pinned = gam.get("regime") == "range" and vol.get("trend") != "expanding"
+    ivrv = vol.get("iv_rv")
+    sell_ok = (ivrv is not None and ivrv >= config.PB_SELL_IVRV_MIN) or (rank is not None and rank > config.PB_SELL_VIX_RANK_MIN)
+    if n >= config.LV_MIN_TRIGGERS:
+        state, label = "long_vol", "Long volatility"
+        note = "Enough triggers for a move: option buying and long straddles are allowed."
+    elif pinned and sell_ok:
+        state, label = "pinned_sell", "Pinned: sell premium"
+        note = "Spot is pinned between the gamma walls and options are not cheap: defined-risk selling at the walls fits; option buying is blocked."
+    elif pinned:
+        state, label = "pinned_cheap", "No trade"
+        parts = ([f"IV/realised {ivrv:.2f}"] if ivrv is not None else []) + ([f"VIX rank {rank:.0f}"] if rank is not None else [])
+        note = ("Spot is pinned between the gamma walls, but options are too cheap to sell"
+                + (f" ({', '.join(parts)})" if parts else "") + " and there is no trigger to buy: stand aside.")
+    else:
+        state, label = "no_vol_edge", "No volatility edge"
+        note = "No long-volatility trigger: directional ideas only through spreads or futures; option buying and straddles are blocked."
+    return {"state": state, "label": label, "triggers": trig, "n_triggers": n, "need": config.LV_MIN_TRIGGERS,
+            "long_vol": state == "long_vol", "pinned": state.startswith("pinned"), "sell_ok": bool(sell_ok), "note": note}
 
 
 def gamma_regime(spot: float, info: dict, em: float | None, ref=None) -> dict:
@@ -312,12 +368,14 @@ def build_view(mode: str, symbol: str, g: pd.DataFrame, info: dict, expiry, now:
     sessions = 1 if mode == "intraday" else config.INDEX_IDEA_SESSIONS
     em = expected_move(spot, iv, sessions)
     rv = realised_vol(closes, config.RV_DAYS)
-    vol = vol_regime(mode, iv, ref, vix, rv, vix_days)
+    rv5 = realised_vol(closes, config.RV_SHORT_DAYS) if closes is not None and len(closes) > config.RV_SHORT_DAYS else None
+    vol = vol_regime(mode, iv, ref, vix, rv, vix_days, rv5)
     gam = gamma_regime(spot, info, em, ref)
+    pb = playbook(mode, spot, vol, gam, now)
     if wsum < 60:
         warnings.append("Few factors available yet (early in the day or no history): treat the score with care.")
     return {"symbol": symbol, "mode": mode, "ts": now.strftime("%Y-%m-%dT%H:%M:00"), "spot": spot,
             "fwd": info.get("fwd"), "fwd_src": info.get("fwd_src"), "expiry": str(expiry),
             "dte": (expiry - now.date()).days, "score": score, "direction": direction, "strength": strength,
-            "factors": factors, "vol": vol, "gamma": gam, "em": em, "em_sessions": sessions,
+            "factors": factors, "vol": vol, "gamma": gam, "playbook": pb, "em": em, "em_sessions": sessions,
             "rr25": info.get("rr25"), "iv_src": info.get("iv_src"), "warnings": warnings}

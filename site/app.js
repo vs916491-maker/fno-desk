@@ -951,9 +951,10 @@ async function viewChain(app) {
 const IDX_SESSIONS = 5;
 const legText = (l) => `${l.action === "BUY" ? "Buy" : "Sell"} ${l.type === "FUT" ? "futures" : `${fmt0(l.strike)} ${l.type}`}${l.synthetic ? " (synthetic)" : ""} @ ${fmt(l.ltp ?? l.entry)}${isNum(l.delta) && l.type !== "FUT" ? ` · Δ ${l.delta >= 0 ? "+" : ""}${l.delta.toFixed(2)}` : ""}`;
 const VOL_WORD = { cheap: "Cheap", normal: "Normal", rich: "Rich" };
+const PLAYBOOK_CLASS = { long_vol: "pos", pinned_sell: "pos", pinned_cheap: "neg", no_vol_edge: "muted" };
 const GAMMA_WORD = { range: "Range (pinning)", breakout_up: "Breakout up", breakout_down: "Breakout down", open: "Open" };
 const STRAT_NAME = { long_option: "Option buying", debit_spread: "Debit spread", credit_spread: "Credit spread",
-  fut_protect: "Futures + protective option", fut_cover: "Futures + covered option", iron_condor: "Iron condor",
+  fut_protect: "Futures + protective option", fut_cover: "Futures + covered option", fut_collar: "Futures collar", iron_condor: "Iron condor",
   strangle_dh: "Short strangle, delta-hedged", straddle_dh: "Long straddle, delta-hedged" };
 
 function edgeFactorTable(factors) {
@@ -1027,7 +1028,7 @@ async function viewSwing(app) {
         h("p", null, `Score ${v.score >= 0 ? "+" : ""}${v.score} of ±100 (Moderate ±30, Strong ±55); ${mode === "swing" ? "monthly" : "nearest"} expiry ${dayLabel(v.expiry)} (${v.dte}d)`)),
       h("div", { class: "stats" },
         stat("Spot / forward", fmt(v.spot), isNum(v.fwd) ? `Forward ${fmt(v.fwd)} (${v.fwd_src})` : null),
-        stat("ATM IV", isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–", isNum(vol.rv10) ? `10-day realised ${vol.rv10.toFixed(1)}%` : "Realised vol: needs more history"),
+        stat("ATM IV", isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–", isNum(vol.rv10) ? `Realised 5-day ${isNum(vol.rv5) ? vol.rv5.toFixed(1) + "%" : "–"} · 10-day ${vol.rv10.toFixed(1)}%` : "Realised vol: needs more history"),
         stat("India VIX", isNum(vol.vix) ? vol.vix.toFixed(2) : "–", [isNum(vol.vix_pct) ? `${pct(vol.vix_pct)} today` : null, isNum(vol.vix_rank) ? `rank ${Math.round(vol.vix_rank)}` : null].filter(Boolean).join(", ")),
         stat("Volatility", VOL_WORD[vol.state] || "–", vol.trend, "txt"),
         stat("Gamma", GAMMA_WORD[gm.regime] || "–", `Put wall ${fmt0(gm.put_wall)} · call wall ${fmt0(gm.call_wall)}`, "txt"),
@@ -1035,6 +1036,8 @@ async function viewSwing(app) {
         stat("Expected move", isNum(v.em) ? `±${fmt0(v.em)}` : "–", `${v.em_sessions} session${v.em_sessions > 1 ? "s" : ""}, from ATM IV`),
         stat("Futures", lv.state || "No data", lv.fut_ltp ? `${fmt(lv.fut_ltp)} (${pct(lv.fut_pct)})` : null, "txt")),
       h("p", { class: "note", style: "margin:8px 0 0" }, `${vol.note || ""} ${gm.note || ""}`),
+      v.playbook ? h("p", { style: "margin:8px 0 0" }, h("b", null, "Playbook: "), h("span", { class: PLAYBOOK_CLASS[v.playbook.state] || "" }, v.playbook.label), ` — ${v.playbook.note} `,
+        h("span", { class: "muted" }, `Long-volatility triggers ${v.playbook.n_triggers} of 4 (needs ${v.playbook.need})${(v.playbook.triggers || []).length ? ": " + v.playbook.triggers.join("; ") : ""}.`)) : null,
       (v.warnings || []).map((w) => h("div", { class: "banner" }, w)),
       h("div", { class: "section-head", style: "margin:14px 0 6px" }, h("h3", { style: "margin:0;font-size:15px" }, "Ideas"),
         h("p", null, "Best fit first; greyed ideas fail a check. Ideas that pass are logged in the Index Track Record.")),
@@ -1879,17 +1882,29 @@ function viewReadme(app) {
         "Each factor is −1 to +1; points = factor × weight, rescaled when a factor has no data yet. Moderate at ±30, Strong at ±55. A direction also needs price to agree: momentum or structure at least 0.15 the same way; otherwise the view stays neutral (\"positions lean … but price has not moved\").",
         "Volatility: three votes — India VIX (≤13 cheap, ≥18 rich), ATM IV vs 10-day realised volatility (below 0.9× cheap, above 1.25× rich), VIX rank once 20 sessions are stored (≤25 cheap, ≥75 rich). Expanding when ATM IV rises 0.5 vol point in the window or India VIX is up 3%+ today; contracting the mirror.",
         "Gamma regime: spot between the put and call gamma walls with the walls within 2.5 expected moves = range (moves tend to stall); spot beyond the earlier wall = breakout (writers covering adds to the move); otherwise open.",
+        "Realised volatility (30 Nov 2026): IV is compared with the lower of 5-day and 10-day realised, so a market that has gone quiet does not make options look cheap on last week's movement. Intraday comparisons never use the 09:15 snapshot (wide opening quotes); the first reference is 09:30.",
+      ]),
+      h("h3", { class: "readme-h" }, "Volatility playbook (30 Nov 2026)"),
+      list([
+        "Option buying should not be the default: time decay eats it unless a move is likely. So buying needs at least 2 of 4 long-volatility triggers: (a) a gamma breakout; (b) VIX rank 20 or lower (VIX 13 or lower until 20 sessions are stored) and 5-day realised volatility above 10-day; (c) a known event inside the hold (RBI policy etc., list in desk/config.py; 5 sessions ≈ 7 days for swing, today for intraday); (d) spot within 0.3% of a gamma wall that has moved since the earlier reading.",
+      ]),
+      tbl(["Playbook", "When", "What passes"], [
+        ["Long volatility", "2+ triggers", "Option buying, long straddle, debit spreads, futures ideas"],
+        ["Pinned: sell premium", "Spot inside the gamma walls (range), volatility not expanding, IV ≥ realised or VIX rank > 30", "Iron condor with the short strikes at the gamma walls (wings 0.4× the expected move further out), credit spreads; buying, debit spreads and futures + protective option fail"],
+        ["No trade", "Pinned, but IV below realised and VIX rank ≤ 30, and fewer than 2 triggers", "Nothing: every idea fails a check"],
+        ["No volatility edge", "Not pinned, fewer than 2 triggers", "Debit spread, futures + protective option, futures collar, futures + covered option; option buying and straddles fail"],
       ]),
       h("h3", { class: "readme-h" }, "3. Ideas (strikes picked by delta)"),
       tbl(["Idea", "When it fits", "Exit"], [
-        ["Option buying (delta 0.55)", "A direction; IV not rich and not falling", "Stop 30% of the premium (intraday 25%), target 1.5× that"],
+        ["Option buying (delta 0.55)", "A direction; IV not rich and not falling; 2+ long-volatility triggers", "Stop 30% of the premium (intraday 25%), target 1.5× that"],
         ["Debit spread (buy 0.55, sell 0.25)", "A direction; best when Moderate or IV is rich", "Stop 40% of the debit, target 1.5× that (max 90% of the width)"],
         ["Credit spread (sell 0.30, buy 0.12)", "A direction; IV not cheap and not expanding; credit ≥ 20% of the width; short strike behind the gamma wall", "Take 50% of the credit; stop at a loss of 1× the credit"],
         ["Futures + protective option (0.30)", "A direction, mainly Strong; the hedge's time decay over the hold (1 day intraday, 7 days swing) ≤ 15% of the expected move", "Stop on spot 0.6× (intraday 0.5×) the expected move, target 1.5× that"],
         ["Futures + covered option (0.30)", "A direction with rich IV, not expanding", "Same spot stop / target"],
+        ["Futures collar (buy 0.30 hedge, sell 0.30 cover)", "A direction without a long-volatility trigger: the sold option pays for the hedge, so time decay is small", "Same spot stop / target"],
         ["Iron condor (sell 0.20, wings 0.07)", "No direction; IV not cheap, not expanding; no gamma breakout", "Take 50% of the credit; stop at 1× the credit"],
         ["Short strangle + wings, delta-hedged (0.25 / 0.05)", "No direction; IV rich, not expanding; no breakout", "As the condor; hedge with futures when |net delta| > 0.25 per lot"],
-        ["Long straddle, delta-hedged", "IV cheap, or volatility expanding, or a gamma breakout", "+25% / −20% of the debit (hedge P&L counts); hedge when |net delta| > 0.25"],
+        ["Long straddle, delta-hedged", "IV cheap, volatility expanding or a gamma breakout, and 2+ long-volatility triggers", "+25% / −20% of the debit (hedge P&L counts); hedge when |net delta| > 0.25"],
       ]),
       list([
         "Every idea shows its legs with delta, net debit or credit, position Greeks per lot, maximum profit and loss and breakevens at expiry, and its checks. Ideas are ranked by fit; \"Best fit\" is the top one that passes. SENSEX futures legs use a synthetic future (ATM call bought, put sold), since there is no public SENSEX futures feed.",

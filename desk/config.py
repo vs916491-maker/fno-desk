@@ -119,6 +119,24 @@ VIX_RANK_MIN_DAYS = 20
 VIX_RANK_CHEAP, VIX_RANK_RICH = 25, 75
 VOL_EXPAND_IV = 0.5               # ATM IV up 0.5 vol point (window above) or VIX up VIX_RISE_PCT = expanding
 GAMMA_RANGE_EM = 2.5              # call and put gamma walls within 2.5 expected moves = a range
+VOL_REF_FROM = "09:30"            # intraday IV / skew / wall comparisons ignore snapshots before 09:30 (wide opening quotes)
+
+# Volatility playbook (30 Nov 2026, his request: option buying only on a real volatility trigger).
+# UNTESTED STARTING VALUES - he reviews them before this goes live.
+RV_SHORT_DAYS = 5                 # short realised-vol window
+RV_FORECAST = "min"               # "min": IV is compared with the LOWER of 5- and 10-day realised ("10": old rule)
+LV_MIN_TRIGGERS = 2               # option buying and long straddles need at least 2 of the 4 long-volatility triggers:
+                                  #   a. gamma breakout (spot beyond the earlier wall)
+LV_VIX_RANK_MAX = 20              #   b. VIX rank <= 20 (VIX <= VIX_LOW until 20 sessions are stored) AND 5-day realised > 10-day
+EVENT_DATES = {                   #   c. a known event inside the hold (5 sessions swing ~ 7 calendar days, today intraday)
+    "2026-12-04": "RBI policy",   #      RBI MPC 2026-27 schedule (rbi.org.in, 23 Mar 2026)
+    "2027-02-05": "RBI policy",
+}
+LV_EVENT_DAYS = {"swing": 7, "intraday": 0}
+LV_WALL_NEAR_PCT = 0.30           #   d. spot within 0.3% of a gamma wall AND that wall moved vs the earlier reading
+PB_SELL_IVRV_MIN = 1.00           # pinned between the walls: selling only when IV >= realised (forecast) ...
+PB_SELL_VIX_RANK_MIN = 30         # ... or VIX rank above 30; otherwise "no trade"
+PB_WALL_WING_EM = 0.40            # pinned iron condor: short strikes at the gamma walls, wings 0.4 x the expected move further out
 
 # Strategy legs (target |delta|) and exits. All P&L rules are per unit of the structure.
 ST_BUY_DELTA = 0.55               # option buying: slightly in the money
