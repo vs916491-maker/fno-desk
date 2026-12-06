@@ -832,14 +832,66 @@ function wallEvents(rows) {
   }
   return out;
 }
-function greeksTrend(sym, expiry, rows, err) {
+/* Greeks interpretation box (6 Dec 2026, his request): what the v2 rules (Suggested index trades, trial rule set)
+   favour on the chosen expiry: best fit + runner-up with reasons, or "No trade". Read straight from
+   swing_signals (the engine's own v2 ideas, checks and playbook), so the box and Suggested index trades never
+   disagree. Covers the expiries the engine trades: intraday = weekly chain for NIFTY/SENSEX, monthly for the
+   rest; swing = monthly. Display only, nothing is logged. */
+const FAMILY = { long_option: "Option buying", straddle_dh: "Long straddle (buy volatility)", debit_spread: "Debit spread",
+  credit_spread: "Credit spread", iron_condor: "Iron condor (short strangle with wings)", strangle_dh: "Short strangle with wings, delta-hedged",
+  fut_protect: "Futures + protective option (directional breakout)", fut_collar: "Futures collar (futures + bought hedge + sold option)",
+  fut_cover: "Futures + covered option" };
+const v2Of = (v) => (!v ? null : v.ruleset === "v2" ? v : v.alt && v.alt.ruleset === "v2" ? { ...v, ...v.alt } : null);
+function greeksRead(sym, expiry, sig, chains) {
+  const head = h("div", { class: "section-head", style: "margin-top:4px" }, h("h3", { style: "margin:0" }, "What the Greeks favour"),
+    h("p", null, sig ? `Rules v2 (trial) · ${when(sig.ts)}` : "Rules v2 (trial)"));
+  if (!sig || !sig.views) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "No Suggested-index-trades snapshot yet."));
+  const HOLD = { intraday: "Intraday (square off by 3:15 pm)", swing: "Swing (up to 5 sessions)" };
+  const views = ["intraday", "swing"].map((m) => [m, v2Of(((sig.views || {})[m] || {})[sym])])
+    .filter(([, v]) => v && String(v.expiry).slice(0, 10) === String(expiry).slice(0, 10));
+  if (!views.length) {
+    const own = ["intraday", "swing"].map((m) => [m, v2Of(((sig.views || {})[m] || {})[sym])]).filter(([, v]) => v && v.expiry);
+    return h("div", { class: "panel read-box" }, head,
+      h("p", { class: "note" }, `The engine reads ${sym} on ${own.map(([m, v]) => `${dayLabel(v.expiry)} (${m})`).join(" and ") || "another expiry"}, not on this one.`),
+      own.length ? h("div", { class: "btn-row" }, own.map(([m, v]) => (chains || []).some((x) => x.expiry === v.expiry)
+        ? h("button", { class: "btn small", type: "button", onclick: () => { state.ocExp = v.expiry; route(); } }, `Show ${dayLabel(v.expiry)} (${m})`) : null)) : null);
+  }
+  const fam = (i) => FAMILY[i.strategy] || STRAT_NAME[i.strategy] || i.group;
+  const block = ([mode, v]) => {
+    const ok = (v.ideas || []).filter((i) => i.ok).sort((a, b) => b.fit - a.fit);
+    const best = ok[0], second = ok.find((i) => i !== best && fam(i) !== fam(best));
+    const pb = v.playbook || {}, vol = v.vol || {}, gm = v.gamma || {};
+    const dir = v.direction === "LONG" ? "Bullish" : v.direction === "SHORT" ? "Bearish" : "No clear direction";
+    // why nothing passes: the most common failed checks across the ideas
+    const fails = {};
+    (v.ideas || []).forEach((i) => (i.checks || []).filter((c) => !c.ok).forEach((c) => { fails[c.text] = (fails[c.text] || 0) + 1; }));
+    const topFails = Object.entries(fails).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => t);
+    const pick = (label, i) => h("div", { class: "read-pick" }, h("span", { class: "read-label" }, label),
+      h("b", null, fam(i)), h("div", { class: "note" }, `${i.name} · fit ${i.fit}`), h("div", { class: "note" }, i.why));
+    return h("div", { class: "read-mode" },
+      h("div", { class: "read-top" }, h("b", null, HOLD[mode]),
+        h("span", { class: PLAYBOOK_CLASS[pb.state] || "" }, pb.label || "–"),
+        h("span", { class: v.direction === "LONG" ? "pos" : v.direction === "SHORT" ? "neg" : "muted" }, `${dir}${v.strength ? ` (${v.strength})` : ""}, score ${isNum(v.score) ? `${v.score > 0 ? "+" : ""}${Math.round(v.score)}` : "–"}`)),
+      best ? h("div", { class: "read-picks" }, pick("Best fit", best), second ? pick("Runner-up", second) : h("div", { class: "read-pick" }, h("span", { class: "read-label" }, "Runner-up"), h("span", { class: "muted" }, "None: no other structure passes its checks")))
+        : h("div", { class: "read-picks" }, h("div", { class: "read-pick" }, h("span", { class: "read-label" }, "Best fit"), h("b", { class: "neg" }, "No trade"),
+            topFails.length ? h("div", { class: "note" }, `Why: ${topFails.join("; ")}.`) : null)),
+      h("ul", { class: "read-why" },
+        h("li", null, h("b", null, "Volatility: "), `${VOL_WORD[vol.state] || "–"}, ${vol.trend || "steady"}. `, vol.note || ""),
+        h("li", null, h("b", null, "Gamma: "), `${GAMMA_WORD[gm.regime] || gm.regime || "–"}. `, gm.note || ""),
+        h("li", null, h("b", null, "Playbook: "), pb.note || "–", ` Long-volatility triggers ${pb.n_triggers ?? 0} of 4 (needs ${pb.need ?? 2})${(pb.triggers || []).length ? `: ${pb.triggers.join("; ")}` : ""}.`)));
+  };
+  return h("div", { class: "panel read-box" }, head, views.map(block),
+    h("p", { class: "note", style: "margin:8px 0 0" }, "Same engine as Suggested index trades with Rules → Trial (v2): legs, Greeks and exits are there. v2 is still on trial (shadow since 1 Dec); judge it in the Index Track Record before trading on it."));
+}
+
+function greeksTrend(sym, expiry, rows, err, read) {
   const range = state.gtRange || "today";
   const seg = h("div", { class: "seg", role: "group", "aria-label": "Range" }, [["today", "Latest session"], ["5d", "Last 5 sessions"]].map(([k, l]) =>
     h("button", { type: "button", "aria-pressed": String(range === k), onclick: () => { state.gtRange = k; route(); } }, l)));
   const head = h("div", { class: "section-head", style: "margin-top:8px" }, h("h2", null, `Greeks trend · ${sym} ${dayLabel(expiry)}`),
     h("p", null, "From the option chain every 15 minutes (Black-76; see Readme)"));
-  if (err) return h("section", null, head, h("div", { class: "banner" }, `Could not load: ${err}`));
-  if (!rows.length) return h("section", null, head, h("div", { class: "filters" }, seg),
+  if (err) return h("section", null, head, read, h("div", { class: "banner" }, `Could not load: ${err}`));
+  if (!rows.length) return h("section", null, head, read, h("div", { class: "filters" }, seg),
     h("p", { class: "empty" }, "No Greeks readings for this expiry yet: they start with the first 15-minute snapshot after supabase/013_index_greeks.sql is run."));
   rows = stickyWalls(rows);
   const xs = rows.map((r) => r.ts);
@@ -874,7 +926,7 @@ function greeksTrend(sym, expiry, rows, err) {
     chartCard("Writers' net delta", `All open OI read as written, −1 to +1. Above 0 = put writing outweighs call writing (writers want the index to hold up); below 0 = the reverse. Change ${chg("writer_net")}.`,
       timeChart({ ...base, series: [{ name: "Writers' net delta", values: col("writer_net"), color: cSpot }], refs: [{ y: 0, label: "0" }],
         fmt: (v) => (isNum(v) ? `${v >= 0 ? "+" : ""}${v.toFixed(2)}` : "–"), tickFmt: (v) => v.toFixed(1) })));
-  return h("section", null, head, h("div", { class: "filters" }, seg),
+  return h("section", null, head, read, h("div", { class: "filters" }, seg),
     h("div", { class: "stats" },
       stat("ATM IV", isNum(last.atm_iv) ? `${(+last.atm_iv).toFixed(1)}%` : "–", `${chg("atm_iv")} over the range`),
       stat("25Δ put skew", isNum(last.rr25) ? `${last.rr25 >= 0 ? "+" : ""}${(+last.rr25).toFixed(2)}` : "–", `${chg("rr25")} over the range`),
@@ -884,7 +936,7 @@ function greeksTrend(sym, expiry, rows, err) {
 }
 
 async function viewChain(app) {
-  const d = await doc("option_chains");
+  const [d, sig] = await Promise.all([doc("option_chains"), doc("swing_signals").catch(() => null)]);
   if (!d) return render(app, pageHead("Option chain", null), h("p", { class: "empty" }, "No snapshot yet."));
   const list = d.chains[state.ocSym] || [];
   let c = list.find((x) => x.expiry === state.ocExp) || list[0];
@@ -938,7 +990,7 @@ async function viewChain(app) {
     pageHead("Option chain", `Snapshot ${when(c.ts)}`),
     h("div", { class: "filters" }, h("span", { class: "filter-label" }, "Index"), symSel, h("span", { class: "filter-label" }, "Expiry"), expSel,
       h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: state.ocAll || null, onchange: (e) => { state.ocAll = e.target.checked; route(); } }), "All strikes")),
-    greeksTrend(state.ocSym, c.expiry, gRows, gErr),
+    greeksTrend(state.ocSym, c.expiry, gRows, gErr, greeksRead(state.ocSym, c.expiry, sig, list)),
     h("div", { class: "section-head", style: "margin-top:22px" }, h("h2", null, `Option chain · ${state.ocSym} ${dayLabel(c.expiry)}`), h("p", null, `Snapshot ${when(c.ts)}`)),
     h("div", { class: "stats", style: "margin-top:12px" },
       stat("Spot", fmt(c.spot), `ATM ${fmt0(rows[atmI][0])}`),
@@ -1910,6 +1962,7 @@ function viewReadme(app) {
         "Time to expiry to 3:30 pm on expiry day (never under 15 minutes). One IV per strike, solved from the out-of-the-money option's LTP (calls at and above the forward, puts below); stale or missing prices are filled from the neighbours. Delta, gamma, theta (points per day) and vega (points per vol point) follow.",
         "Chain readings: ATM IV; 25-delta skew (put IV − call IV at delta 0.25); call and put gamma walls (largest gamma × OI above / below the forward) and the pin strike; writers' net delta (all open OI read as written, −1 to +1).",
         "Gamma walls are picked around spot each snapshot (call wall above, put wall below). A breakout is spot beyond the wall as it stood earlier: 60 minutes ago intraday, the previous session's last reading for swing. On the Option chain chart: ▲/▼ = spot held beyond the wall of 2 snapshots earlier for 2 snapshots (30 minutes); ○ = spot came within 0.12% of a wall and turned back 0.10% or more by the next snapshot. The chart markers are for reading only; no rule uses them. On the chart only (26 Nov 2026), a wall that spot has crossed by less than 0.3% is kept (\"sticky\") until spot is clearly past it, so a dip of a few points under a wall does not make the line jump to the next strike; the engine still uses the raw walls.",
+        "Option chain tab, \"What the Greeks favour\" box (6 Dec 2026): for the chosen index and expiry, the structure the v2 rules (Suggested index trades, trial rule set) favour, as a best fit and a runner-up from a different family (option buying, long straddle, debit or credit spread, iron condor / short strangle with wings, futures + protective option, futures collar), with the volatility, gamma and playbook reasons; \"No trade\" with the main failed checks when nothing passes. It reads the engine's own v2 ideas, so it never disagrees with Suggested index trades; it covers the two expiries the engine trades (intraday and swing) and offers a button to switch to them on other expiries. Display only.",
         "Option chain tab, Greeks trend (22 Nov 2026): for the chosen index and expiry, the latest session or the last 5 sessions of spot with the gamma walls and pin, ATM IV with India VIX, the 25-delta put skew, and writers' net delta (table greeks_hist, every 15 minutes).",
       ]),
       h("h3", { class: "readme-h" }, "2. Direction score (−100 to +100)"),

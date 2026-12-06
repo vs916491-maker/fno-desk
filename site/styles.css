@@ -425,3 +425,16 @@ details.run > .panel { margin-top: 4px; }
 /* Suggested index trades: ideas table (22 Nov 2026) */
 .ideas-tbl td small { display: block; }
 .ideas-tbl td { vertical-align: top; }
+
+/* ---------- Greeks interpretation box (Option chain tab, 6 Dec 2026) ---------- */
+.read-box { margin: 4px 0 14px; }
+.read-box .section-head { margin: 0 0 8px; }
+.read-box h3 { font-size: 16px; font-weight: 600; }
+.read-mode + .read-mode { border-top: 1px solid var(--hair); margin-top: 12px; padding-top: 12px; }
+.read-top { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; font-size: 14px; margin-bottom: 8px; }
+.read-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.read-pick { border: 1px solid var(--hair); border-radius: 8px; padding: 10px 12px; }
+.read-pick b { display: block; font-size: 15px; margin: 2px 0 4px; }
+.read-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.read-why { margin: 10px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); }
+.read-why li { margin: 3px 0; }
