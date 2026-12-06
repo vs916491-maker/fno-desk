@@ -1,5 +1,5 @@
 /* F&O Desk - static site on GitHub Pages, data in Supabase.
-   Tabs (hash routes): #/stocks  #/index  #/chain  #/swing  #/watch  #/trades (stock)  #/itrades (index)  #/record (stock)  #/irecord (index)  #/readme
+   Tabs (hash routes): #/stocks  #/index (F&O Index Screener; #/swing redirects here)  #/chain  #/watch  #/trades (stock)  #/itrades (index)  #/record (stock)  #/irecord (index)  #/readme
    Without Supabase settings in config.js it runs in preview mode on ./sample. */
 "use strict";
 
@@ -685,9 +685,13 @@ function pageHead(title, sub) {
 }
 
 // ------------------------------------------------------------------ tab 2: index analysis
+/* F&O Index Screener (6 Dec 2026, his request): the old "F&O index analysis" tab on top and, for the selected index,
+   the suggested trades (old "Suggested index trades" tab) at the bottom, tied to the Greeks reading. */
 async function viewIndex(app) {
-  const d = await doc("index_dashboard");
-  if (!d) return render(app, pageHead("F&O index analysis", null), h("p", { class: "empty" }, "No snapshot yet. Snapshots run every 15 minutes in market hours."));
+  const [d, sig, histAll, eventsAll] = await Promise.all([doc("index_dashboard"), doc("swing_signals").catch(() => null),
+    swingHistory().catch(() => []), swingEvents().catch(() => [])]);
+  if (!d) return render(app, pageHead("F&O Index Screener", null), h("p", { class: "empty" }, "No snapshot yet. Snapshots run every 15 minutes in market hours."),
+    sig ? indexTradesSection(sig, histAll, eventsAll, state.idx, sig) : null);
   const cards = d.cards || [];
   const cur = cards.find((c) => c.symbol === state.idx) || cards[0];
   const pick = (sym) => { state.idx = sym; store("desk-idx", sym); route(); };
@@ -755,7 +759,7 @@ async function viewIndex(app) {
         tipRows: (i) => [["OI change", isNum(fo[i].change) ? `${fo[i].change > 0 ? "+" : ""}${compact(fo[i].change)}` : "–"], ...(fo[i].rolled ? [["", "Expiry roll"]] : [])] })) : null);
 
   render(app, 
-    pageHead("F&O index analysis", `Snapshot ${when(d.ts)}`),
+    pageHead("F&O Index Screener", `Snapshot ${when(d.ts)} · suggested trades for the selected index below`),
     banners.length ? h("div", null, banners) : null,
     h("div", { class: "cards" }, cardEls),
     h("div", { class: "grid-main" },
@@ -767,7 +771,8 @@ async function viewIndex(app) {
         h("p", { class: "note" }, `${lv.pcr_kind === "weekly" ? "Weekly" : "Monthly"} chain, expiry ${lv.expiry || "–"}.`),
         charts),
       trendPanel),
-    (d.problems || []).length ? h("p", { class: "note" }, `Data notes: ${d.problems.slice(0, 3).join("; ")}`) : null);
+    (d.problems || []).length ? h("p", { class: "note" }, `Data notes: ${d.problems.slice(0, 3).join("; ")}`) : null,
+    indexTradesSection(sig, histAll, eventsAll, cur.symbol, sig));
 }
 function factorTable(factors) {
   return h("table", { class: "factors" },
@@ -832,7 +837,7 @@ function wallEvents(rows) {
   }
   return out;
 }
-/* Greeks interpretation box (6 Dec 2026, his request): what the v2 rules (Suggested index trades, trial rule set)
+/* Greeks interpretation box (6 Dec 2026, his request): what the v2 rules (F&O Index Screener suggested trades, trial rule set)
    favour on the chosen expiry: best fit + runner-up with reasons, or "No trade". Read straight from
    swing_signals (the engine's own v2 ideas, checks and playbook), so the box and Suggested index trades never
    disagree. Covers the expiries the engine trades: intraday = weekly chain for NIFTY/SENSEX, monthly for the
@@ -842,12 +847,19 @@ const FAMILY = { long_option: "Option buying", straddle_dh: "Long straddle (buy 
   fut_protect: "Futures + protective option (directional breakout)", fut_collar: "Futures collar (futures + bought hedge + sold option)",
   fut_cover: "Futures + covered option" };
 const v2Of = (v) => (!v ? null : v.ruleset === "v2" ? v : v.alt && v.alt.ruleset === "v2" ? { ...v, ...v.alt } : null);
-function greeksRead(sym, expiry, sig, chains) {
+const famOf = (i) => FAMILY[i.strategy] || STRAT_NAME[i.strategy] || i.group;
+/* best fit = highest-fit passing v2 idea; runner-up = next passing idea of another family */
+function v2Picks(v) {
+  const ok = ((v && v.ideas) || []).filter((i) => i.ok).sort((a, b) => b.fit - a.fit);
+  const best = ok[0] || null;
+  return { ok, best, second: best ? ok.find((i) => i !== best && famOf(i) !== famOf(best)) || null : null };
+}
+function greeksRead(sym, expiry, sig, chains, onlyMode = null) {
   const head = h("div", { class: "section-head", style: "margin-top:4px" }, h("h3", { style: "margin:0" }, "What the Greeks favour"),
     h("p", null, sig ? `Rules v2 (trial) · ${when(sig.ts)}` : "Rules v2 (trial)"));
-  if (!sig || !sig.views) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "No Suggested-index-trades snapshot yet."));
+  if (!sig || !sig.views) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "No suggested-trades snapshot yet."));
   const HOLD = { intraday: "Intraday (square off by 3:15 pm)", swing: "Swing (up to 5 sessions)" };
-  const views = ["intraday", "swing"].map((m) => [m, v2Of(((sig.views || {})[m] || {})[sym])])
+  const views = ["intraday", "swing"].filter((m) => !onlyMode || m === onlyMode).map((m) => [m, v2Of(((sig.views || {})[m] || {})[sym])])
     .filter(([, v]) => v && String(v.expiry).slice(0, 10) === String(expiry).slice(0, 10));
   if (!views.length) {
     const own = ["intraday", "swing"].map((m) => [m, v2Of(((sig.views || {})[m] || {})[sym])]).filter(([, v]) => v && v.expiry);
@@ -856,10 +868,9 @@ function greeksRead(sym, expiry, sig, chains) {
       own.length ? h("div", { class: "btn-row" }, own.map(([m, v]) => (chains || []).some((x) => x.expiry === v.expiry)
         ? h("button", { class: "btn small", type: "button", onclick: () => { state.ocExp = v.expiry; route(); } }, `Show ${dayLabel(v.expiry)} (${m})`) : null)) : null);
   }
-  const fam = (i) => FAMILY[i.strategy] || STRAT_NAME[i.strategy] || i.group;
+  const fam = famOf;
   const block = ([mode, v]) => {
-    const ok = (v.ideas || []).filter((i) => i.ok).sort((a, b) => b.fit - a.fit);
-    const best = ok[0], second = ok.find((i) => i !== best && fam(i) !== fam(best));
+    const { best, second } = v2Picks(v);
     const pb = v.playbook || {}, vol = v.vol || {}, gm = v.gamma || {};
     const dir = v.direction === "LONG" ? "Bullish" : v.direction === "SHORT" ? "Bearish" : "No clear direction";
     // why nothing passes: the most common failed checks across the ideas
@@ -881,7 +892,7 @@ function greeksRead(sym, expiry, sig, chains) {
         h("li", null, h("b", null, "Playbook: "), pb.note || "–", ` Long-volatility triggers ${pb.n_triggers ?? 0} of 4 (needs ${pb.need ?? 2})${(pb.triggers || []).length ? `: ${pb.triggers.join("; ")}` : ""}.`)));
   };
   return h("div", { class: "panel read-box" }, head, views.map(block),
-    h("p", { class: "note", style: "margin:8px 0 0" }, "Same engine as Suggested index trades with Rules → Trial (v2): legs, Greeks and exits are there. v2 is still on trial (shadow since 1 Dec); judge it in the Index Track Record before trading on it."));
+    h("p", { class: "note", style: "margin:8px 0 0" }, "Same engine as the suggested trades on the F&O Index Screener tab with Rules → Trial (v2): legs, Greeks and exits are there. v2 is still on trial (shadow since 1 Dec); judge it in the Index Track Record before trading on it."));
 }
 
 function greeksTrend(sym, expiry, rows, err, read) {
@@ -1024,7 +1035,7 @@ function edgeFactorTable(factors) {
       h("td", { class: "l muted" }, f.note)))));
 }
 
-function ideaRows(view, lots, took) {
+function ideaRows(view, lots, took, tagFn = null) {
   const lot = lots[view.symbol];
   const rs = (v) => (isNum(v) ? (lot ? inr(v * lot) : fmt(v)) : "Open");
   const list = view.ideas || [];
@@ -1036,7 +1047,7 @@ function ideaRows(view, lots, took) {
       const g = i.greeks || {};
       const best = view.best === i.strategy && i.ok;
       return h("tr", { style: `cursor:default${i.ok ? "" : ";opacity:.62"}` },
-        h("td", { class: "l name", style: "min-width:220px;max-width:330px;white-space:normal" }, i.name, best ? h("span", { class: "flag fno" }, "Best fit") : null, h("small", null, `${i.group} · fit ${i.fit}`), h("small", null, i.why),
+        h("td", { class: "l name", style: "min-width:220px;max-width:330px;white-space:normal" }, i.name, best ? h("span", { class: "flag fno" }, "Best fit") : null, tagFn ? tagFn(i) : null, h("small", null, `${i.group} · fit ${i.fit}`), h("small", null, i.why),
           h("small", null, h("b", null, "Exit: "), i.exit),
           i.rules && isNum(i.rules.stop_pnl) && lot ? h("small", null, `≈ stop ${inr(i.rules.stop_pnl * lot)} / target ${inr(i.rules.target_pnl * lot)} per lot`) : null),
         h("td", { class: "l", style: "font-size:13px;min-width:190px" }, (i.legs || []).map((l) => h("div", null, legText(l)))),
@@ -1053,27 +1064,43 @@ function ideaRows(view, lots, took) {
 }
 
 const ENGINE_START = "2026-11-23";   // first market day of the Greeks engine; older rows used the 5-factor score (±5)
-async function viewSwing(app) {
-  const [d, histAll, eventsAll] = await Promise.all([doc("swing_signals"), swingHistory(), swingEvents()]);
-  const hist = histAll.filter((r) => String(r.day) >= ENGINE_START);
-  const events = eventsAll.filter((e) => String(e.ts).slice(0, 10) >= ENGINE_START);
-  if (!d) return render(app, pageHead("Suggested index trades", null), h("p", { class: "empty" }, "No snapshot yet."));
+/* Suggested trades for the selected index (bottom of the F&O Index Screener tab since 6 Dec 2026; was its own tab
+   "Suggested index trades"). Each idea carries a tag saying how it lines up with the Greeks reading (v2 best fit /
+   runner-up, the same box as on the Option chain tab). */
+function greeksTag(i, g2, picks) {
+  if (!g2) return null;
+  const t = (cls, txt, title) => h("span", { class: `flag ${cls}`, title, style: "margin-left:6px" }, txt);
+  if (picks.best && picks.best.strategy === i.strategy && picks.best.bias === i.bias) return t("pos", "Greeks: best fit", "The Greeks reading (v2) ranks this structure first");
+  if (picks.second && picks.second.strategy === i.strategy && picks.second.bias === i.bias) return t("pos", "Greeks: runner-up", "The Greeks reading (v2) ranks this structure second");
+  const mine = (g2.ideas || []).find((x) => x.strategy === i.strategy && x.bias === i.bias);
+  if (mine && mine.ok) return t("", "Greeks: also passes", "Passes the v2 checks, but another structure fits better");
+  if (!picks.best) return [t("neg", "Greeks: no trade", `The Greeks reading says stand aside: ${(g2.playbook || {}).note || ""}`), h("small", { class: "neg" }, `Greeks: ${(g2.playbook || {}).label || "no trade"}`)];
+  const why = mine ? (mine.checks || []).filter((c) => !c.ok).map((c) => c.text).join("; ") : "Not among the structures the Greeks reading offers now";
+  return [t("neg", "Greeks: against", why), h("small", { class: "neg" }, `Greeks: ${why}`)];
+}
+
+function indexTradesSection(d, histAll, eventsAll, sym, sig) {
+  const hist = histAll.filter((r) => String(r.day) >= ENGINE_START && r.symbol === sym);
+  const events = eventsAll.filter((e) => String(e.ts).slice(0, 10) >= ENGINE_START && e.symbol === sym);
+  const head = h("div", { class: "section-head" }, h("h2", null, `Suggested trades · ${sym}`),
+    h("p", null, d ? `Greeks + price engine, every 15 minutes; last update ${when(d.ts)}` : ""));
+  if (!d) return h("section", null, head, h("p", { class: "empty" }, "No snapshot yet."));
   const mode = state.swingMode === "intraday" ? "intraday" : "swing";
   const lots = d.lot_sizes || {};
   const rsWant = state.swingRs || "site";
-  const sets0 = (d.views || {})[mode] || {};
-  // each view is the site's rule set; v.alt is the other one (shadow, 30 Nov 2026)
-  const sets = Object.fromEntries(Object.entries(sets0).map(([k, v]) =>
-    [k, rsWant !== "site" && v.alt && v.alt.ruleset === rsWant ? { ...v, ...v.alt } : v]));
-  const shownRs = (Object.values(sets)[0] || {}).ruleset || "v1";
-  const took = (v, i) => idxTradeDialog({
-    symbol: v.symbol, mode, strategy: i.strategy, name: i.name, source: "Suggested index trades",
+  const raw = ((d.views || {})[mode] || {})[sym];
+  // the view is the site's rule set; v.alt is the other one (shadow, 30 Nov 2026)
+  const v = raw && rsWant !== "site" && raw.alt && raw.alt.ruleset === rsWant ? { ...raw, ...raw.alt } : raw;
+  const shownRs = (v || {}).ruleset || "v1";
+  const g2 = v2Of(raw), picks = v2Picks(g2);
+  const took = (vv, i) => idxTradeDialog({
+    symbol: vv.symbol, mode, strategy: i.strategy, name: i.name, source: "Suggested index trades",
     legs: i.legs.map((l) => ({ action: l.action, type: l.type, strike: l.strike, expiry: l.expiry, lots: 1, entry: l.ltp, basis: l.basis })),
-    lot_size: lots[v.symbol], delta_hedge: !!(i.rules && i.rules.delta_hedge),
-    stop_inr: i.rules && isNum(i.rules.stop_pnl) && lots[v.symbol] ? Math.round(Math.abs(i.rules.stop_pnl) * lots[v.symbol]) : null,
-    target_inr: i.rules && isNum(i.rules.target_pnl) && lots[v.symbol] ? Math.round(i.rules.target_pnl * lots[v.symbol]) : null,
-    time_exit: mode === "intraday" ? `${istDate()}T15:15` : `${[marketDaysAfter(istDate(), IDX_SESSIONS - 1), prevMarketDay(v.expiry)].sort()[0]}T15:15`,
-    notes: `${v.strength || "No"} ${v.direction === "NEUTRAL" ? "direction" : v.direction} ${v.score >= 0 ? "+" : ""}${v.score}; vol ${v.vol.state}/${v.vol.trend}; gamma ${v.gamma.regime}`,
+    lot_size: lots[vv.symbol], delta_hedge: !!(i.rules && i.rules.delta_hedge),
+    stop_inr: i.rules && isNum(i.rules.stop_pnl) && lots[vv.symbol] ? Math.round(Math.abs(i.rules.stop_pnl) * lots[vv.symbol]) : null,
+    target_inr: i.rules && isNum(i.rules.target_pnl) && lots[vv.symbol] ? Math.round(i.rules.target_pnl * lots[vv.symbol]) : null,
+    time_exit: mode === "intraday" ? `${istDate()}T15:15` : `${[marketDaysAfter(istDate(), IDX_SESSIONS - 1), prevMarketDay(vv.expiry)].sort()[0]}T15:15`,
+    notes: `${vv.strength || "No"} ${vv.direction === "NEUTRAL" ? "direction" : vv.direction} ${vv.score >= 0 ? "+" : ""}${vv.score}; vol ${vv.vol.state}/${vv.vol.trend}; gamma ${vv.gamma.regime}`,
   }, () => { location.hash = "#/itrades"; });
 
   const modeBar = h("div", { class: "filters", style: "padding-top:4px" },
@@ -1087,13 +1114,26 @@ async function viewSwing(app) {
       h("option", { value: "v2", selected: rsWant === "v2" || null }, "Trial (v2, shadow since 1 Dec)")),
     h("span", { class: "muted", style: "font-size:13px" }, shownRs === "v2" ? "v2: volatility playbook, no new ideas before 10:00, direction at |score| ≥ 40. Logged in the Index Track Record next to v1; not yet the site's default." : ""));
 
-  const section = (v) => {
+  let panel;
+  if (!v) {
+    panel = h("p", { class: "empty" }, d.engine ? `No ${mode} view for ${sym} in this snapshot (no option chain for it).` : "The Greeks engine starts with the next 15-minute snapshot.");
+  } else {
     const vol = v.vol || {}, gm = v.gamma || {}, lv = v.levels || {};
-    return h("div", { class: "panel", style: "margin-bottom:14px" },
+    const agree = g2 ? (() => {
+      const shown = (v.ideas || []).filter((i) => i.ok).sort((a, b) => b.fit - a.fit)[0];
+      const gb = picks.best;
+      const txt = !gb && !shown ? "Both agree: no trade now."
+        : !gb ? `The Greeks reading says no trade, but the ${shownRs} rules offer ${famOf(shown).toLowerCase()}: treat it with care.`
+        : !shown ? `The ${shownRs} rules offer nothing that passes; the Greeks reading favours ${famOf(gb).toLowerCase()}.`
+        : shown.strategy === gb.strategy && shown.bias === gb.bias ? `Agreement: the best idea below is also the Greeks' best fit (${famOf(gb).toLowerCase()}).`
+        : `Partly different: the best idea below is ${famOf(shown).toLowerCase()}, the Greeks favour ${famOf(gb).toLowerCase()}${picks.second ? ` then ${famOf(picks.second).toLowerCase()}` : ""}.`;
+      return h("p", { style: "margin:10px 0 0" }, h("b", null, "Greeks vs these ideas: "), txt);
+    })() : null;
+    panel = h("div", { class: "panel", style: "margin-bottom:14px" },
       h("div", { class: "section-head", style: "margin:0 0 8px" },
         h("h2", null, v.symbol, " ", chartLink(v.symbol, "fut", mode === "intraday" ? "15" : "60"), " ", sideTag(v.direction === "NEUTRAL" ? "NO TRADE" : v.direction),
           v.strength ? h("span", { class: "muted", style: "font-weight:400;font-size:14px" }, ` ${v.strength}`) : null),
-        h("p", null, `Score ${v.score >= 0 ? "+" : ""}${v.score} of ±100 (Moderate ±30, Strong ±55); ${mode === "swing" ? "monthly" : "nearest"} expiry ${dayLabel(v.expiry)} (${v.dte}d)`)),
+        h("p", null, `Score ${v.score >= 0 ? "+" : ""}${v.score} of ±100 (${shownRs === "v2" ? "v2: Moderate ±40" : "Moderate ±30"}, Strong ±55); ${mode === "swing" ? "monthly" : "nearest"} expiry ${dayLabel(v.expiry)} (${v.dte}d)`)),
       h("div", { class: "stats" },
         stat("Spot / forward", fmt(v.spot), isNum(v.fwd) ? `Forward ${fmt(v.fwd)} (${v.fwd_src})` : null),
         stat("ATM IV", isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–", isNum(vol.rv10) ? `Realised 5-day ${isNum(vol.rv5) ? vol.rv5.toFixed(1) + "%" : "–"} · 10-day ${vol.rv10.toFixed(1)}%` : "Realised vol: needs more history"),
@@ -1104,40 +1144,30 @@ async function viewSwing(app) {
         stat("Expected move", isNum(v.em) ? `±${fmt0(v.em)}` : "–", `${v.em_sessions} session${v.em_sessions > 1 ? "s" : ""}, from ATM IV`),
         stat("Futures", lv.state || "No data", lv.fut_ltp ? `${fmt(lv.fut_ltp)} (${pct(lv.fut_pct)})` : null, "txt")),
       h("p", { class: "note", style: "margin:8px 0 0" }, `${vol.note || ""} ${gm.note || ""}`),
-      v.playbook ? h("p", { style: "margin:8px 0 0" }, h("b", null, "Playbook: "), h("span", { class: PLAYBOOK_CLASS[v.playbook.state] || "" }, v.playbook.label), ` — ${v.playbook.note} `,
-        h("span", { class: "muted" }, `Long-volatility triggers ${v.playbook.n_triggers} of 4 (needs ${v.playbook.need})${(v.playbook.triggers || []).length ? ": " + v.playbook.triggers.join("; ") : ""}.`)) : null,
       (v.warnings || []).map((w) => h("div", { class: "banner" }, w)),
+      h("div", { style: "margin-top:12px" }, greeksRead(sym, v.expiry, sig || d, null, mode)),
+      agree,
       h("div", { class: "section-head", style: "margin:14px 0 6px" }, h("h3", { style: "margin:0;font-size:15px" }, "Ideas"),
-        h("p", null, "Best fit first; greyed ideas fail a check. Ideas that pass are logged in the Index Track Record.")),
-      ideaRows(v, lots, took),
+        h("p", null, "Best fit first; greyed ideas fail a check. Tags show how each idea lines up with the Greeks reading. Ideas that pass are logged in the Index Track Record.")),
+      ideaRows(v, lots, took, (i) => greeksTag(i, g2, picks)),
       h("details", null, h("summary", { class: "note", style: "cursor:pointer;margin-top:10px" }, "What makes up the score"), edgeFactorTable(v.factors)));
-  };
-  const order = SYMS.filter((s2) => sets[s2]);
-  const cards = order.length ? order.map((s2) => section(sets[s2]))
-    : [h("p", { class: "empty" }, d.engine ? "No ideas yet: they appear after the first chain snapshot of the day." : "The Greeks engine starts with the next 15-minute snapshot.")];
+  }
 
   const histTable = hist.length ? h("table", null,
-    h("thead", null, h("tr", null, ["Day", "Index", "Signal", "Score", "Spot at 3:15"].map((c, i) => h("th", { class: i < 3 ? "l" : null }, c)))),
-    h("tbody", null, hist.map((r) => h("tr", { style: "cursor:default" }, h("td", { class: "l" }, dayLabel(r.day)), h("td", { class: "l" }, r.symbol),
+    h("thead", null, h("tr", null, ["Day", "Signal", "Score", "Spot at 3:15"].map((c, i) => h("th", { class: i < 2 ? "l" : null }, c)))),
+    h("tbody", null, hist.map((r) => h("tr", { style: "cursor:default" }, h("td", { class: "l" }, dayLabel(r.day)),
       h("td", { class: "l" }, sideTag(r.direction), r.strength ? ` ${r.strength}` : ""), h("td", null, isNum(r.score) ? r.score : "–"), h("td", null, fmt(r.spot)))))) : null;
   const setupTable = events.length ? h("table", null,
-    h("thead", null, h("tr", null, ["Formed at", "Index", "Direction", "Score", "Spot", "Best idea then"].map((c, i) => h("th", { class: i < 3 || i === 5 ? "l" : null }, c)))),
-    h("tbody", null, events.map((e) => h("tr", { style: "cursor:default" }, h("td", { class: "l" }, when(e.ts)), h("td", { class: "l name" }, e.symbol, chartLink(e.symbol, "fut", "60")),
+    h("thead", null, h("tr", null, ["Formed at", "Direction", "Score", "Spot", "Best idea then"].map((c, i) => h("th", { class: i < 2 || i === 4 ? "l" : null }, c)))),
+    h("tbody", null, events.map((e) => h("tr", { style: "cursor:default" }, h("td", { class: "l" }, when(e.ts)),
       h("td", { class: "l" }, e.direction === "ENDED" ? h("span", { class: "muted" }, "Direction ended") : [sideTag(e.direction), e.strength ? ` ${e.strength}` : ""]),
       h("td", null, isNum(e.score) ? `${e.score > 0 ? "+" : ""}${e.score}` : "–"), h("td", null, fmt(e.spot)),
       h("td", { class: "l" }, (e.signal && e.signal.best) || "–"))))) : null;
 
-  const intro = mode === "swing"
-    ? "Greeks engine (22 Nov 2026). Greeks are worked out from the free option chain (Black-76 on the put-call-parity forward). Direction score = price momentum 25 + price structure 20 + writer delta flow 20 + futures build-up 15 + put-skew change 10 + IV vs price 10 (−100 to +100). Price leads: a direction also needs price to agree. Volatility (cheap / normal / rich, expanding / contracting) and the gamma walls then pick the structure: option buying, spreads, futures with a hedge, condors, or delta-hedged straddles / strangles. Swing: monthly chain, up to 5 sessions."
-    : "Intraday view, all 5 indices (weekly chain for NIFTY and SENSEX, monthly for the rest). Same engine with intraday windows: momentum over the last 30 minutes, the day's range, writer flow over 30 minutes, futures over 60 minutes, skew and IV over 60 minutes. Expected move for 1 session. Square off by 3:15 pm; after 2 pm new intraday ideas fail the time check.";
-  render(app,
-    pageHead("Suggested index trades", `Live, updated every 15 minutes; last update ${when(d.ts)}`),
-    modeBar,
-    h("p", { class: "intro" }, intro),
-    cards,
-    mode === "swing" ? h("section", null, h("div", { class: "section-head" }, h("h2", null, "Directions as they formed"), h("p", null, "Last 8 days, swing view, Greeks engine only")),
-      setupTable ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, setupTable)) : h("p", { class: "empty" }, "No swing direction has formed yet with the Greeks engine.")) : null,
-    mode === "swing" && histTable ? h("section", null, h("div", { class: "section-head" }, h("h2", null, "3:15 pm signals, recent days"), h("p", null, "Greeks engine, from 23 Nov 2026")), h("div", { class: "panel" }, h("div", { class: "table-scroll" }, histTable))) : null);
+  return h("section", { id: "trades" }, head, modeBar, panel,
+    mode === "swing" ? h("section", null, h("div", { class: "section-head" }, h("h2", null, `${sym}: directions as they formed`), h("p", null, "Last 8 days, swing view, Greeks engine only")),
+      setupTable ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, setupTable)) : h("p", { class: "empty" }, `No swing direction has formed for ${sym} yet with the Greeks engine.`)) : null,
+    mode === "swing" && histTable ? h("section", null, h("div", { class: "section-head" }, h("h2", null, `${sym}: 3:15 pm signals, recent days`), h("p", null, "Greeks engine, from 23 Nov 2026")), h("div", { class: "panel" }, h("div", { class: "table-scroll" }, histTable))) : null);
 }
 
 // ------------------------------------------------------------------ index trades data (My Index Trades, Index Track Record)
@@ -1434,7 +1464,7 @@ async function viewIdxRecord(app) {
         h("td", { class: sign(pnl) }, isNum(pnl) ? inr(pnl) : "–", r.status === "closed" && isNum(+((r.info || {}).cost_inr)) ? h("small", null, `costs ${inr(+r.info.cost_inr)}`) : null), h("td", null, r.status === "closed" && r.r_mult !== null ? (+r.r_mult).toFixed(2) : "–"));
     })));
   render(app,
-    pageHead("Index track record", "Every Suggested index trades idea that passed its checks, filled at the next 15-minute snapshot and closed by its own rules"),
+    pageHead("Index track record", "Every suggested index trade (F&O Index Screener) that passed its checks, filled at the next 15-minute snapshot and closed by its own rules"),
     loadErr ? h("div", { class: "banner" }, `Could not load: ${loadErr}`) : null,
     h("div", { class: "filters" }, seg("irMode", mode, [["all", "All"], ["swing", "Swing"], ["intraday", "Intraday"]]),
       seg("irRs", rsSel, [["v1", "Rules v1"], ["v2", "Rules v2"], ["all", "Both"]]),
@@ -1955,14 +1985,14 @@ function viewReadme(app) {
         "R = result ÷ risk to the stop (target +2R, stop −1R). Net % is after 0.1% costs. Reached 1R = at least 1R in profit at some point. Groups with fewer than 20 finished signals are greyed out.",
       ])),
 
-    sec("Suggested index trades", "Greeks + price engine since 23 Nov 2026; Swing or Intraday (dropdown), all 5 indices",
+    sec("F&O Index Screener: suggested trades", "Greeks + price engine since 23 Nov 2026; Swing or Intraday (dropdown), for the index card you click (bottom of the tab; a tab of its own until 6 Dec 2026)",
       h("h3", { class: "readme-h" }, "1. Greeks from the free option chain"),
       list([
         "Black-76 on each expiry's forward price. Forward from put-call parity on the strikes nearest spot (F = K + (call − put) ÷ discount), so no dividend guess is needed and SENSEX works without a futures feed; the futures price, then spot, are fall-backs.",
         "Time to expiry to 3:30 pm on expiry day (never under 15 minutes). One IV per strike, solved from the out-of-the-money option's LTP (calls at and above the forward, puts below); stale or missing prices are filled from the neighbours. Delta, gamma, theta (points per day) and vega (points per vol point) follow.",
         "Chain readings: ATM IV; 25-delta skew (put IV − call IV at delta 0.25); call and put gamma walls (largest gamma × OI above / below the forward) and the pin strike; writers' net delta (all open OI read as written, −1 to +1).",
         "Gamma walls are picked around spot each snapshot (call wall above, put wall below). A breakout is spot beyond the wall as it stood earlier: 60 minutes ago intraday, the previous session's last reading for swing. On the Option chain chart: ▲/▼ = spot held beyond the wall of 2 snapshots earlier for 2 snapshots (30 minutes); ○ = spot came within 0.12% of a wall and turned back 0.10% or more by the next snapshot. The chart markers are for reading only; no rule uses them. On the chart only (26 Nov 2026), a wall that spot has crossed by less than 0.3% is kept (\"sticky\") until spot is clearly past it, so a dip of a few points under a wall does not make the line jump to the next strike; the engine still uses the raw walls.",
-        "Option chain tab, \"What the Greeks favour\" box (6 Dec 2026): for the chosen index and expiry, the structure the v2 rules (Suggested index trades, trial rule set) favour, as a best fit and a runner-up from a different family (option buying, long straddle, debit or credit spread, iron condor / short strangle with wings, futures + protective option, futures collar), with the volatility, gamma and playbook reasons; \"No trade\" with the main failed checks when nothing passes. It reads the engine's own v2 ideas, so it never disagrees with Suggested index trades; it covers the two expiries the engine trades (intraday and swing) and offers a button to switch to them on other expiries. Display only.",
+        "Option chain tab, \"What the Greeks favour\" box (6 Dec 2026): for the chosen index and expiry, the structure the v2 rules (suggested index trades, trial rule set) favour, as a best fit and a runner-up from a different family (option buying, long straddle, debit or credit spread, iron condor / short strangle with wings, futures + protective option, futures collar), with the volatility, gamma and playbook reasons; \"No trade\" with the main failed checks when nothing passes. It reads the engine's own v2 ideas, so it never disagrees with the suggested trades on the F&O Index Screener (where each idea is also tagged: Greeks best fit, runner-up, also passes, against, or no trade); it covers the two expiries the engine trades (intraday and swing) and offers a button to switch to them on other expiries. Display only.",
         "Option chain tab, Greeks trend (22 Nov 2026): for the chosen index and expiry, the latest session or the last 5 sessions of spot with the gamma walls and pin, ATM IV with India VIX, the 25-delta put skew, and writers' net delta (table greeks_hist, every 15 minutes).",
       ]),
       h("h3", { class: "readme-h" }, "2. Direction score (−100 to +100)"),
@@ -2011,11 +2041,11 @@ function viewReadme(app) {
         "Every idea shows its legs with delta, net debit or credit, position Greeks per lot, maximum profit and loss and breakevens at expiry, and its checks. Ideas are ranked by fit; \"Best fit\" is the top one that passes. SENSEX futures legs use a synthetic future (ATM call bought, put sold), since there is no public SENSEX futures feed.",
         "Directional ideas fail when the OI wall in their way (largest call OI above for longs, largest put OI below for shorts) sits before the target. Gamma walls only set the regime: they hug spot, so they would block almost every target (changed 23 Nov 2026).",
         "Swing needs 7+ days to expiry; time exit after 5 sessions or the day before expiry. Intraday squares off by 3:15 pm; after 2 pm new intraday ideas fail the time check.",
-        "The old 5-factor OI/PCR score is retired here (it lagged because every factor measured positioning, which follows price). The intraday trend scale on F&O index analysis still uses it.",
+        "The old 5-factor OI/PCR score is retired here (it lagged because every factor measured positioning, which follows price). The intraday trend scale on the F&O Index Screener still uses it.",
         "All numbers are starting values in desk/config.py (EDGE_*, ST_*, DH_*, VIX_*, IVRV_*); the Index Track Record is there to test them.",
       ])),
 
-    sec("Index Track Record", "Every Suggested index trades idea that passes its checks",
+    sec("Index Track Record", "Every suggested index trade that passes its checks",
       list([
         "Logged the first time it appears: one per day, mode, index, strategy and direction, and not again while the same one is still open.",
         "Filled at the next 15-minute snapshot's prices (no look-ahead), marked every 15 minutes from the chain, and closed by its own rules: stop / target (P&L per unit, or spot for the futures ideas), time exit, or expiry. Delta-hedged ideas add a futures hedge at the forward price whenever the net delta passes ±0.25.",
@@ -2023,14 +2053,14 @@ function viewReadme(app) {
         "Each rule set (v1, v2) is logged separately, with its own entry per day, mode, index, strategy and direction. Primary = the first idea logged that day for an index, mode, direction and rule set; the rest are the same bet in another structure. Read \"Primary only\" for one bet per view, and \"By rule set\" to compare v1 with v2.",
       ])),
 
-    sec("Intraday trend scale (F&O index analysis)", "Every index; follows the card you click",
+    sec("Intraday trend scale (F&O Index Screener)", "Every index; follows the card you click",
       list([
         "The original five OI factors (OI shift, PCR, PCR slope, change-in-OI PCR, futures build-up), read on the index's main chain: weekly for NIFTY and SENSEX, monthly for BANKNIFTY, FINNIFTY and MIDCPNIFTY (monthly expiries only, so readings are usually weaker). Futures build-up uses the last 60 minutes.",
         "SENSEX has no public futures feed, so its futures factor is 0 (4 factors in play).",
         "Total −5 to +5. Zones: Mild at ±1, Moderate at ±2, Strong at ±3.5. A trend score, not a probability; no trade is taken from it.",
       ])),
 
-    sec("F&O index analysis warnings", null,
+    sec("F&O Index Screener warnings", null,
       list([
         "Squeeze: PCR at 0.50 or below, spot up 0.15%+ in 60 minutes and call OI near ATM falling (put-writer covering is the mirror at PCR 1.80+).",
         "Expiry day and expiry eve: OI readings are less reliable as positions close or roll.",
@@ -2062,7 +2092,8 @@ function viewReadme(app) {
 // ------------------------------------------------------------------ routing
 async function route() {
   const app = document.getElementById("app");
-  const tab = (location.hash.match(/^#\/(\w+)/) || [])[1] || "stocks";
+  let tab = (location.hash.match(/^#\/(\w+)/) || [])[1] || "stocks";
+  if (tab === "swing") { tab = "index"; history.replaceState(null, "", "#/index"); }   // old "Suggested index trades" tab (merged 6 Dec 2026)
   document.querySelectorAll(".tabs a").forEach((a) => (a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   const who = document.getElementById("who");
   if (LIVE) {
@@ -2078,7 +2109,6 @@ async function route() {
   try {
     if (tab === "index") await viewIndex(app);
     else if (tab === "chain") await viewChain(app);
-    else if (tab === "swing") await viewSwing(app);
     else if (tab === "trades") await viewTrades(app);
     else if (tab === "itrades") await viewIdxTrades(app);
     else if (tab === "irecord") await viewIdxRecord(app);
