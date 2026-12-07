@@ -1,10 +1,11 @@
 """Index Track Record and My Index Trades (22 Nov 2026).
 
-Index Track Record (table index_ideas): the first idea of the day that passes its checks on the
-F&O Index Screener is logged, at most one per index per day (rule set v3, 7 Dec 2026). It is filled at the NEXT 15-minute snapshot's prices
+Index Track Record (table index_ideas): ideas that pass their checks on the F&O Index Screener (rule set v4,
+7 Dec 2026; see log_ideas for the per-day limits). It is filled at the NEXT 15-minute snapshot's prices
 (no look-ahead), then marked every 15 minutes with the chain's LTPs and closed by its own
-rules: stop / target on P&L per unit (or on spot for the futures ideas), time exit (intraday
-15:15; swing after 5 sessions or the day before expiry), or expiry. Delta-hedged ideas add a
+rules: stop / target on P&L per unit (or on spot for the futures and option-buying ideas), the condition flip for
+short strangles ("regime": spot leaves the range band or India VIX passes its spike level), time exit (intraday
+15:15; swing 15:15 of the 3rd session or the day before expiry), or expiry. Delta-hedged ideas add a
 futures hedge at the forward price whenever |net delta| > DH_BAND, and the hedge P&L counts.
 Results are per 1 lot (points x lot size). Checked only at 15-minute marks, so a stop can be
 filled worse than its level (the record shows the price actually seen).
@@ -109,46 +110,60 @@ def _value(sym, legs, hedges, mk: Marker, hedge_px: float | None):
 
 
 def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
-    """Insert the best idea that passes its checks (status pending, filled at the next snapshot).
-    Rule set v3 (7 Dec 2026): at most V3_MAX_PER_DAY ideas per index and mode per day, the first that passes;
-    keys end in |v3. Rule sets v1 / v2 and their rows were deleted on 7 Dec 2026."""
+    """Insert ideas that pass their checks (status pending, filled at the next snapshot). Rule set v4 (7 Dec 2026):
+    intraday NIFTY / SENSEX: at most one short strangle and one directional trade (its main structure) per index a day;
+    swing: one breakout at a time per index (both structures logged: futures + hedge and ATM buying), not again while
+    one is open. Keys end in |v4."""
+    rs = config.RULESET
     try:
-        today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{config.RULESET}", "select": "mode,symbol"})
+        today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{rs}", "select": "mode,symbol,strategy,info"})
+        live = db.select("index_ideas", {"status": "in.(pending,open)", "key": f"like.*|{rs}", "select": "mode,symbol"})
     except Exception:  # noqa: BLE001
-        today = []
-    count: dict = {}
-    for r in today:
-        count[(r["mode"], r["symbol"])] = count.get((r["mode"], r["symbol"]), 0) + 1
+        today, live = [], []
+    done = {(r["mode"], r["symbol"], ((r.get("info") or {}).get("kind") or "")) for r in today}
+    busy_swing = {r["symbol"] for r in live if r["mode"] == "swing"}
     rows = []
     for v in views:
-        rs = v.get("ruleset") or config.RULESET
-        i = next((x for x in (v.get("ideas") or []) if x["ok"]), None)
-        k = (v["mode"], v["symbol"])
-        if i is None or count.get(k, 0) >= config.V3_MAX_PER_DAY:
+        ok = [i for i in (v.get("ideas") or []) if i["ok"]]
+        if not ok:
             continue
-        count[k] = count.get(k, 0) + 1
-        rows.append({
-            "key": f"{day_s}|{v['mode']}|{v['symbol']}|{i['strategy']}|{i['bias']}|{rs}",
-            "day": day_s, "mode": v["mode"], "symbol": v["symbol"], "strategy": i["strategy"],
-            "name": i["name"], "bias": i["bias"], "score": v["score"], "strength": v["strength"] or None,
-            "logged_ts": ts, "status": "pending", "lot_size": lots.get(v["symbol"]),
-            "legs": [{k2: l[k2] for k2 in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k2) is not None}
-                     for l in i["legs"]],
-            "rules": {**i["rules"], "time_exit": time_exit(v["mode"], date.fromisoformat(day_s), date.fromisoformat(v["expiry"]))},
-            "info": {"ruleset": rs, "playbook": (v.get("playbook") or {}).get("state"),
-                     "fit": i["fit"], "group": i["group"], "vol": v["vol"]["state"],
-                     "vol_trend": v["vol"]["trend"], "gamma": v["gamma"]["regime"], "spot": v["spot"],
-                     "expiry": v["expiry"], "net": i["net"], "net_kind": i["net_kind"],
-                     "max_loss": i["max_loss"], "max_profit": i["max_profit"],
-                     "factors": {f["key"]: f["points"] for f in v["factors"]}},
-            "hedges": [],
-        })
+        if v["mode"] == "swing":
+            if v["symbol"] in busy_swing:
+                continue
+            picks, kind = ok, "swing"
+            busy_swing.add(v["symbol"])
+        else:
+            kind = "short" if ok[0]["strategy"] == "strangle" else "directional"
+            if (v["mode"], v["symbol"], kind) in done:
+                continue
+            picks = [ok[0]]                   # the main structure only
+            done.add((v["mode"], v["symbol"], kind))
+        st = v.get("swing_setup") or {}
+        for i in picks:
+            rows.append({
+                "key": f"{day_s}|{v['mode']}|{v['symbol']}|{i['strategy']}|{i['bias']}|{ts[11:16]}|{rs}",
+                "day": day_s, "mode": v["mode"], "symbol": v["symbol"], "strategy": i["strategy"],
+                "name": i["name"], "bias": i["bias"], "score": v["score"], "strength": v["strength"] or None,
+                "logged_ts": ts, "status": "pending", "lot_size": lots.get(v["symbol"]),
+                "legs": [{k2: l[k2] for k2 in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k2) is not None}
+                         for l in i["legs"]],
+                "rules": {**i["rules"], "time_exit": time_exit(v["mode"], date.fromisoformat(day_s), date.fromisoformat(v["expiry"]))},
+                "info": {"ruleset": rs, "kind": kind, "role": i.get("role") or "main",
+                         "regime": (v.get("regime") or {}).get("state"), "premium": (v.get("premium") or {}).get("level"),
+                         "flip_reason": (v.get("regime") or {}).get("flip_reason"),
+                         "setup": {k: st.get(k) for k in ("candle_ts", "base_high", "base_low", "base_height", "stop", "target")} if st.get("side") else None,
+                         "fit": i["fit"], "group": i["group"], "vol": v["vol"]["state"],
+                         "vol_trend": v["vol"]["trend"], "gamma": v["gamma"]["regime"], "spot": v["spot"],
+                         "expiry": v["expiry"], "net": i["net"], "net_kind": i["net_kind"],
+                         "max_loss": i["max_loss"], "max_profit": i["max_profit"]},
+                "hedges": [],
+            })
     if rows:
         db.insert_new("index_ideas", rows, "key")
     return len(rows)
 
 
-def update_ideas(db, mk: Marker, spots: dict, now: datetime) -> dict:
+def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None = None) -> dict:
     """Fill pending ideas, mark open ones, close by their rules. Returns counts."""
     out = {"filled": 0, "void": 0, "closed": 0, "open": 0}
     rows = db.select("index_ideas", {"status": "in.(pending,open)"})
@@ -198,11 +213,19 @@ def update_ideas(db, mk: Marker, spots: dict, now: datetime) -> dict:
                 reason = "stop"
             elif (up and sp >= rules["spot_target"]) or (not up and sp <= rules["spot_target"]):
                 reason = "target"
+            elif rules.get("pnl_target") and rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
+                reason = "target"                          # swing option buying: premium doubled
         else:
             if rules.get("stop_pnl") is not None and pnl <= rules["stop_pnl"]:
                 reason = "stop"
             elif rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
                 reason = "target"
+        # short strangle (v4): close when the day stops being a range day
+        band = rules.get("exit_band")
+        if not reason and band and sp and not (band[0] <= sp <= band[1]):
+            reason = "regime"
+        if not reason and rules.get("exit_vix") and vix and vix >= rules["exit_vix"]:
+            reason = "regime"
         if not reason and rules.get("time_exit") and ts[:16] >= str(rules["time_exit"])[:16]:
             reason = "time"
         if not reason and exp0 and now.date() >= date.fromisoformat(exp0[:10]) and hm >= "15:15":

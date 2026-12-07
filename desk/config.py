@@ -22,9 +22,9 @@ INDICES = {
     "BANKNIFTY":  {"exchange": "NSE", "weekly": False, "strike_step": 100, "fut_key": "nifty_bank_fut",
                    "quote": "NIFTY BANK", "yahoo": "^NSEBANK"},
     "FINNIFTY":   {"exchange": "NSE", "weekly": False, "strike_step": 50,  "fut_key": "finnifty_fut",
-                   "quote": "NIFTY FINANCIAL SERVICES", "yahoo": None},
+                   "quote": "NIFTY FINANCIAL SERVICES", "yahoo": "NIFTY_FIN_SERVICE.NS"},
     "MIDCPNIFTY": {"exchange": "NSE", "weekly": False, "strike_step": 25,  "fut_key": "niftymidcap_fut",
-                   "quote": "NIFTY MIDCAP SELECT", "yahoo": None},
+                   "quote": "NIFTY MIDCAP SELECT", "yahoo": "NIFTY_MID_SELECT.NS"},
 }
 # Futures lot sizes used for P&L in rupees. NSE's lot-size file overrides these
 # for the NSE indices every day; SENSEX comes from here.
@@ -147,23 +147,43 @@ LV_WALL_NEAR_PCT = 0.30           #   d. spot within 0.3% of a gamma wall AND th
 PB_SELL_IVRV_MIN = 1.00           # pinned between the walls: selling only when IV >= realised (forecast) ...
 PB_SELL_VIX_RANK_MIN = 30         # ... or VIX rank above 30; otherwise "no trade"
 
-# Index rule set v3 (7 Dec 2026, his decision after the Index Track Record review of 7 Dec; project doc
-# claude/fno-desk-index-record-review-2026-12-07.md). Rule sets v1 / v2 and their records were deleted the same day.
-# Over 23 Nov - 7 Dec option buying lost Rs 2.93 lakh and futures-based ideas Rs 2.67 lakh, the direction score was
-# right about half the time, and only premium selling made money. v3 = two ideas, intraday only:
-#   1. Iron fly on the weekly NIFTY / SENSEX chain: sell the ATM call + put, buy wings V3_FLY_WING_EM x the expected
-#      move to 15:15 away; enter V3_SELL_FROM-V3_SELL_TO; no stop before the wings (loss capped by them), time exit.
-#   2. Debit spread when the direction score is |score| >= V3_DIR_SCORE (all 5 indices).
-# At most one idea per index per day (the first that passes). No swing ideas. Untested starting values (6 sessions of
-# chain replay): judge them in the Index Track Record.
-RULESET = "v3"
-V3_IDEA_FROM = "09:30"            # no ideas before 09:30 (wide opening quotes)
-V3_SELL_SYMBOLS = ("NIFTY", "SENSEX")
-V3_SELL_MAX_DTE = 7               # weekly chain only
-V3_SELL_FROM, V3_SELL_TO = "09:30", "10:30"
-V3_FLY_WING_EM = 2.0              # wings at 2 x the expected move from entry to the 15:15 exit
-V3_DIR_SCORE = 70                 # debit spread needs |direction score| >= 70
-V3_MAX_PER_DAY = 1                # ideas per index per day
+# Index rule set v4 (7 Dec 2026, his design; replaces v3 the same evening before it ever ran). Backtest: project doc
+# claude/fno-desk-regime-backtest-2026-12-07.md (3 years of hourly candles, 60 sessions of 15-min, options priced from
+# India VIX). The market condition decides intraday vs swing:
+#   Intraday, NIFTY / SENSEX (weekly chain):
+#     range   -> sell a strangle (rich premium: 2 strikes out; normal: 4 strikes out; very low premium: no trade),
+#                entered V4_SELL_FROM-V4_SELL_TO; closed when the condition flips (VIX spike or a move of
+#                V4_BAND_EM x the day's expected move from 09:30), at a loss of V4_SELL_STOP x the credit, or at 15:15.
+#     flip    -> a directional trade the same day (2 a day allowed): buy the ATM weekly option, or futures + a
+#                V4_HEDGE_DELTA hedge when VIX / IV is spiking; stop V4_DIR_STOP_EM x the expected move, target 1.5x.
+#   Swing, all 5 indices (monthly chain and futures, 7+ days left else next month): hourly base breakout ->
+#     futures + V4_HEDGE_DELTA OTM hedge (best tested), ATM option buying shown and logged as the alternative.
+#     Stop just beyond the breakout candle, target = base height from the breakout level, max V4_SWING_SESSIONS.
+RULESET = "v4"
+V4_SELL_SYMBOLS = ("NIFTY", "SENSEX")
+V4_SELL_FROM, V4_SELL_TO = "09:30", "10:30"
+V4_REF_TIME = "09:30"             # the day's reference price and IV (the 09:15 snapshot has wide quotes)
+V4_BAND_EM = 1.0                  # range ends when spot is 1 x the day's expected move from the 09:30 price
+                                  # (0.5 x cost money in the backtest: intraday moves mostly come back)
+V4_VIX_SPIKE = 1.5                # ... or India VIX is up more than 1.5 x its usual daily change (20-day mean abs %)
+V4_VIX_USUAL_FALLBACK = 4.0       # usual daily VIX change (%) until 5 days of history exist
+V4_RICH_IVRV, V4_RICH_RANK = 1.2, 60      # rich premium: ATM IV >= 1.2 x 10-day realised, or VIX rank >= 60
+V4_CHEAP_IVRV, V4_CHEAP_RANK = 0.9, 25    # very low premium (no selling): IV < 0.9 x realised, or VIX rank < 25
+V4_STRANGLE_OTM = {"rich": 2, "normal": 4}   # strikes out of the money for each premium level
+V4_SELL_STOP = 0.30               # close the strangle when its cost to close is 30% above the credit
+V4_DIR_UNTIL = "14:00"            # directional trade after a flip: only up to 14:00 ...
+V4_DIR_FRESH_MIN = 30             # ... and only within 30 minutes of the flip
+V4_DIR_STOP_EM = 0.5              # its stop: 0.5 x the day's expected move against the entry; target 1.5 x that
+V4_HEDGE_DELTA = 0.15             # OTM option bought against futures (0.10-0.15 kept most of the edge; 0.30 cost 75%)
+V4_BASE_N = 20                    # swing: base = the last 20 completed hourly candles (10 lost money after costs)
+V4_BASE_RANGE_ADR = 2.0           # base high - low <= 2 x the 20-day average daily range
+V4_BASE_DRIFT = 0.5               # sideways: first-to-last close of the base moves <= 50% of its range
+V4_BODY = 0.5                     # breakout candle: body >= 50% of its range, closes beyond the base
+V4_STOP_BUF = 0.001               # stop 0.1% beyond the breakout candle ...
+V4_BIG_CANDLE_ADR = 1.0           # ... or its middle when the candle is wider than 1 x the average daily range
+V4_MIN_RR = 1.2                   # skip when the target (base height from the breakout level) < 1.2 x the risk
+V4_SWING_SESSIONS = 3             # time exit at 15:15 of the 3rd session (5 was worse in the backtest)
+V4_SWING_FRESH_MIN = 75           # a breakout counts until 75 min after its candle closed (then it's stale)
 
 # Approximate round-trip charges per lot for the Index Track Record (discount broker), net P&L = gross - charges
 CHG_ORDER = 20.0                  # brokerage per executed order
@@ -172,14 +192,10 @@ CHG_EXCH_OPT, CHG_EXCH_FUT = 0.000353, 0.0000173  # exchange transaction charges
 CHG_STAMP_OPT, CHG_STAMP_FUT = 0.00003, 0.00002   # stamp duty on the buy side
 CHG_GST = 0.18                    # on brokerage + exchange charges
 
-# Strategy legs (target |delta|) and exits (rule set v3). All P&L rules are per unit of the structure.
-ST_BUY_DELTA = 0.55               # debit spread: bought leg slightly in the money
-ST_DEBIT_SHORT_DELTA = 0.25       # debit spread: sell this delta
-ST_STOP_EM = {"swing": 0.6, "intraday": 0.5}    # move used to place the debit spread's target check (x expected move)
-ST_TARGET_R = 1.5                 # target = 1.5 x the risk to the stop
-ST_DEBIT_STOP = 0.40              # debit spread: stop at 40% of the debit lost
+# Exits shared by the ideas. All P&L rules are per unit of the structure.
+ST_TARGET_R = 1.5                 # intraday directional target = 1.5 x the risk to the stop
 DH_BAND = 0.25                    # delta-hedged ideas: hedge when |net delta| > 0.25 per lot of the structure
-INDEX_IDEA_SESSIONS = 5           # swing ideas: time exit after 5 sessions (or the day before expiry)
+INDEX_IDEA_SESSIONS = 3           # swing ideas: time exit at 15:15 of the 3rd session (or the day before expiry); v4
 
 # ------------------------------------------------------------------ NIFTY intraday trend scale (+/-5)
 TREND_ZONES = [(3.5, "Strong"), (2.0, "Moderate"), (1.0, "Mild")]
