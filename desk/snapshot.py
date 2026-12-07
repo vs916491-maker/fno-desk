@@ -27,8 +27,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import config, edge, engine, greeks, idx_record, journal, store, strategies
-from .sources import BSE, NSE, yahoo_quote
+from . import config, edge, engine, greeks, idx_record, journal, regime, store, strategies
+from .sources import BSE, NSE, yahoo_chart, yahoo_quote
 
 IST = ZoneInfo(config.TZ)
 
@@ -145,6 +145,15 @@ def main() -> int:
         quotes = {}
         problems.append(f"index quotes: {exc}"[:200])
     sensex_q = yahoo_quote("^BSESN")
+    hourly: dict = {}                                      # rule set v4: hourly candles for the swing base breakouts
+    for sym, meta in config.INDICES.items():
+        if meta.get("yahoo"):
+            try:
+                hourly[sym] = yahoo_chart(meta["yahoo"], "60m", "3mo")
+                if hourly[sym].empty:
+                    problems.append(f"{sym} hourly candles: none from Yahoo")
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"{sym} hourly candles: {exc}"[:160])
 
     # ------------------------------------------------------------ store raw
     for table, rows in (("chain_snap", chain_store), ("fut_snap", fut_rows), ("pcr_hist", pcr_rows)):
@@ -194,7 +203,7 @@ def main() -> int:
                                                 "order": "ts"}))
     except Exception:  # noqa: BLE001
         ghist = pd.DataFrame()
-    vix_days = None
+    vix_days, vd = None, {}
     try:                                                   # daily India VIX close, for the VIX rank
         rows = db.select("docs", {"key": "eq.vix_daily", "select": "data"})
         vd = dict((rows[0]["data"] if rows else {}) or {})
@@ -206,6 +215,14 @@ def main() -> int:
         vix_days = pd.Series(prior + ([vix_last] if vix_last else []), dtype=float)
     except Exception as exc:  # noqa: BLE001
         problems.append(f"vix history: {exc}"[:160])
+
+    vix_prev, vix_usual = regime.vix_usual(vd, day_s)
+    vix_path = pd.Series(dtype=float)
+    if not ghist.empty and "vix" in ghist:
+        gt = ghist[pd.to_datetime(ghist.ts).dt.date == today]
+        vix_path = gt.groupby("ts").vix.first().dropna()
+    if vix_last:
+        vix_path.loc[ts] = vix_last
 
     # ------------------------------------------------------------ compute
     cards, signals, warnings, charts, option_chains, trends = [], [], [], {}, {}, {}
@@ -261,8 +278,21 @@ def main() -> int:
                 if fd:
                     lvc.update({k: fd[k] for k in ("fut_expiry", "fut_ltp", "fut_pct", "state")})
                 v["levels"] = lvc
-                # rule set v3 (7 Dec 2026); the volatility playbook is shown in the "What the Greeks favour" box only
+                # rule set v4 (7 Dec 2026): the market condition decides the ideas; the playbook is display only
                 v["playbook"] = edge.playbook(mode, v["spot"], v["vol"], v["gamma"], t)
+                vol = v["vol"]
+                lvl, why = regime.premium_level(vol.get("atm_iv"), vol.get("rv10"), vol.get("vix_rank"))
+                v["premium"] = {"level": lvl, "note": why}
+                if mode == "swing":
+                    v["swing_setup"] = regime.swing_setup(hourly.get(sym), t, float(c["spot"]))
+                elif sym in config.V4_SELL_SYMBOLS:
+                    iv_ref = None
+                    if hist is not None and not hist.empty:
+                        hh = hist[pd.to_datetime(hist.ts).dt.date == today]
+                        hh = hh[pd.to_datetime(hh.ts).dt.strftime("%H:%M") >= config.V4_REF_TIME]
+                        iv_ref = float(hh.atm_iv.iloc[0]) if not hh.empty and hh.atm_iv.notna().iloc[0] else None
+                    iv_ref = iv_ref or vol.get("atm_iv")
+                    v["regime"] = regime.intraday_regime(path, vix_path, iv_ref, float(c["spot"]), vix_last, vix_prev, vix_usual, t)
                 v["ideas"] = strategies.build_ideas(v, g, info, fut, lvc, t)
                 v["best"] = next((i["strategy"] for i in v["ideas"] if i["ok"]), None)
                 views[mode][sym] = v
@@ -273,7 +303,9 @@ def main() -> int:
                "levels": {}, "expiry": str(mon["expiry"]) if mon else None}
         if sw:
             best = next((i for i in sw["ideas"] if i["ok"]), None)
-            sig.update({"direction": {"LONG": "LONG", "SHORT": "SHORT"}.get(sw["direction"], "NO TRADE"),
+            sst = (sw.get("swing_setup") or {}).get("state")
+            sig.update({"direction": {"breakout_up": "LONG", "breakdown": "SHORT"}.get(sst, "NO TRADE"),
+                        "setup": sw.get("swing_setup"),
                         "strength": sw["strength"], "score": sw["score"], "spot": sw["spot"], "levels": sw["levels"],
                         "best": best["name"] if best else None, "vol": sw["vol"]["state"], "gamma": sw["gamma"]["regime"]})
         signals.append(sig)
@@ -329,7 +361,7 @@ def main() -> int:
     dash = {"ts": ts, "cards": cards, "vix": vix, "trend": trend, "trends": trends, "warnings": warnings,
             "charts": charts, "problems": problems}
     db.put_doc("index_dashboard", dash)
-    db.put_doc("swing_signals", {"ts": ts, "engine": "greeks-v1", "signals": signals, "views": views,
+    db.put_doc("swing_signals", {"ts": ts, "engine": "regime-v4", "signals": signals, "views": views,
                                  "lot_sizes": lots})
     db.put_doc("option_chains", {"ts": ts, "chains": option_chains,
                                  "columns": ["strike", "ce_oi", "ce_coi", "ce_ltp", "ce_iv", "ce_vol",
@@ -340,7 +372,7 @@ def main() -> int:
     spots = {sym: float(c["spot"]) for (sym, kind), c in chains.items() if kind in ("monthly", "weekly", "nearest")}
     rec = {}
     try:
-        rec = idx_record.update_ideas(db, mk, spots, t)
+        rec = idx_record.update_ideas(db, mk, spots, t, vix_last)
         rec["logged"] = idx_record.log_ideas(db, [v for m in views.values() for v in m.values()], lots, ts, day_s)
     except Exception as exc:  # noqa: BLE001
         problems.append(f"index track record (run supabase/013_index_greeks.sql once): {type(exc).__name__}: {exc}"[:240])
@@ -398,7 +430,8 @@ def main() -> int:
                            f"{c['expiry']}, S {c['support']} R {c['resistance']} MP {c['max_pain']} IV {c['atm_iv']}, "
                            f"fut {(c['fut'] or {}).get('state')} {(c['fut'] or {}).get('fut_ltp')}"
                            for c in cards)
-               + "".join(f"\n{m} {sym}: {v['direction']} {v['strength']} {v['score']:+.0f}; vol {v['vol']['state']}/"
+               + "".join(f"\n{m} {sym}: {(v.get('regime') or {}).get('state') or (v.get('swing_setup') or {}).get('state')} "
+                         f"premium {(v.get('premium') or {}).get('level')}; {v['direction']} {v['strength']} {v['score']:+.0f}; vol {v['vol']['state']}/"
                          f"{v['vol']['trend']}; gamma {v['gamma']['regime']}; IV {v['vol']['atm_iv'] or 0:.1f} RR {v.get('rr25') or 0:+.2f}; "
                          f"ideas {sum(1 for i in v['ideas'] if i['ok'])}/{len(v['ideas'])} best {v.get('best')}; "
                          + "; ".join(f"{f['key']}={f['points']}" for f in v["factors"])
