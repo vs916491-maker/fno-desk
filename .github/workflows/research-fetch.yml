@@ -1,0 +1,29 @@
+name: Research - fetch index history (research-data branch only)
+
+# Research only (7 Dec 2026): downloads index + India VIX candles from Yahoo for offline backtests and
+# commits them to this branch. Never runs on main; does not touch Supabase or the live desk.
+on:
+  push:
+    branches: [research-data]
+    paths: ["research/fetch_history.py", ".github/workflows/research-fetch.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas requests
+      - run: python research/fetch_history.py
+      - run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add research/data
+          git commit -m "Research data: index + VIX history" || echo "nothing to commit"
+          git push
