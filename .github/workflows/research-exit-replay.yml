@@ -1,0 +1,28 @@
+name: Research - exit replay (read-only)
+
+# Research only (7 Dec 2026): replays finished Stock Track Records ideas on Yahoo hourly candles
+# under different exit rules. Reads signal_log, writes only the doc "research_exit_replay".
+on:
+  push:
+    branches: [research-exit]
+    paths: ["research/**", ".github/workflows/research-exit-replay.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -m research.exit_replay
