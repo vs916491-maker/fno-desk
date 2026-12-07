@@ -34,7 +34,6 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
-import numpy as np
 import pandas as pd
 import requests
 
@@ -221,8 +220,10 @@ def _after_entry(df, k_entry, lv, d):
 
 
 def base_breakouts(candles: dict, now: datetime, fut_of, snaps: list, sectors: dict, extras: dict,
-                   banned: set, lots: dict, today) -> dict:
-    """Price Action and Price+OI tabs (desk/setups.py)."""
+                   banned: set, lots: dict, today, market: dict | None = None) -> dict:
+    """Price Action and Price+OI tabs (desk/setups.py). Since 7 Dec 2026 (his decision) both lists use
+    rule set v2 only: a setup that fails v2 is not listed (reason "Rules v2: ...") and the Top 5 comes
+    from the setups that pass."""
     pa, po, waiting, po_rej, chart_rej, rej_fail = [], [], [], [], [], []
     late_ok, late_no = [], []          # base 3 (Track record only): passed / failed the conditions
     for sym, full in candles.items():
@@ -392,6 +393,18 @@ def base_breakouts(candles: dict, now: datetime, fut_of, snaps: list, sectors: d
                                   day_oi=idea["futures"].get("pchg_oi"), day_with=day_with, sector=bool(sec))
                 po.append({**idea, "rules": RULES_PO, "confirm": confirm, "scoring": sc})
 
+    def v2_only(lst, not_listed):
+        keep = []
+        for x in lst:
+            x["v2"] = signals.v2_check(x["side"], x.get("state"), x.get("info") or {}, market)
+            if x["v2"]["pass"]:
+                keep.append(x)
+            else:
+                not_listed.append({**x, "reason": "Rules v2: skips " + ", ".join(x["v2"]["fails"])})
+        return keep
+    pa = v2_only(pa, chart_rej)
+    po = v2_only(po, po_rej)
+
     def rank(lst):
         lst.sort(key=lambda x: (-x["scoring"]["score"], x["symbol"]))
         seen, n_rej = set(), 0
@@ -533,23 +546,14 @@ def main() -> int:
         candles = dict(ex.map(get, symbols))
     missing = [s for s, df in candles.items() if df.empty]
 
-    raw = []
+    # 7 Dec 2026: the old 50 EMA cross rules are gone (his decision); only the last completed candle is needed here
     last_completed = None
     for sym, df in candles.items():
         if df.empty:
             continue
-        full = df
         df = completed(df, now)
         if len(df):
             last_completed = max(last_completed, df.index[-1]) if last_completed is not None else df.index[-1]
-        if len(df) < config.EF_EMA + config.EF_SWING_BARS + 2:
-            continue
-        e = ema(df.Close, config.EF_EMA)
-        last_day = df.index[-1].date()
-        for j in range(len(df) - config.EF_SIGNAL_BARS, len(df)):
-            sig = signal_at(df, e, j)
-            if sig and sig["time"].date() == last_day:
-                raw.append((sym, df, e, sig, full))
 
     extras: dict = {}
     sectors = sector_view(db, extras)
@@ -574,89 +578,22 @@ def main() -> int:
         f = fut_cache[sym]
         return dict(f) if f else None
 
-    ideas, others, rejected = [], [], []
-    for sym, df, e, sig, full in raw:
-        side = "Long" if sig["dir"] > 0 else "Short"
-        j = sig["bar"]
-        has_next = j + 1 < len(df)
-        # the next candle may be still in progress (e.g. today's 9:15 candle before 10:15):
-        # its open is already known, so that is the real entry price
-        later = full[full.index > sig["time"]]
-        live_open = float(later.Open.iloc[0]) if not has_next and len(later) and pd.notna(later.Open.iloc[0]) else None
-        entry = float(df.Open.iloc[j + 1]) if has_next else live_open if live_open else sig["close"]
-        status_txt = ("entered at next open" if has_next else
-                      f"entered at {later.index[0]:%H:%M} open (candle in progress)" if live_open else
-                      "enter at the next candle's open")
-        lv = levels(sig, entry)
-        base = {"symbol": sym, "side": side, "signal_time": sig["time"].strftime("%Y-%m-%dT%H:%M"),
-                "close": sig["close"], "ema": round(sig["ema"], 2), "candle_body": sig["body"],
-                "candle_extremity": sig["extremity"], "entry_status": status_txt, "lot_size": lots.get(sym),
-                "ema_now": round(float(e.iloc[-1]), 2), "last_price": float(df.Close.iloc[-1])}
-        if not lv:
-            others.append({**base, "reason": "No valid stop below/above entry"})
-            continue
-        base["levels"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in lv.items()}
-        base["sig"] = {"candle_ext": round(sig["candle_ext"], 2), "swing": round(sig["swing"], 2)}
-        status, why = follow(df, e, sig, lv)
-        if status != "open":
-            others.append({**base, "reason": why})
-            continue
-        fut = fut_of(sym)
-        if not fut:
-            others.append({**base, "reason": "Futures OI unavailable"})
-            continue
-        st = ("Long build-up" if fut["pchange"] > 0 and fut["chg_oi_total"] > 0 else
-              "Short build-up" if fut["pchange"] < 0 and fut["chg_oi_total"] > 0 else
-              "Short covering" if fut["pchange"] > 0 else "Long unwinding")
-        fut["buildup"] = st
-        base["futures"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in fut.items()}
-        basis = fut["ltp"] - (fut.get("spot") or base["last_price"])
-        base["futures_levels"] = {k: round(base["levels"][k] + basis, 2) for k in ("entry", "stop", "target")}
-        want = "Long build-up" if side == "Long" else "Short build-up"
-        base["hourly"] = signals.signal_hour(snaps, sym, sig["time"], fut)
-        base["info"] = signals.context(df, e, j, side, lv, extras.get("results", {}).get(sym), sym in banned,
-                                       extras.get("regime"), today)
-        base["warnings"] = signals.warnings(side, base["info"], base["hourly"], check_hour=(st == want))
-        if st != want:
-            reason = {"Short covering": "Short covering: ignore (fake rally)",
-                      "Long unwinding": "Long unwinding: ignore (fake fall)"}.get(st, f"{st}: not the {want.lower()} needed")
-            others.append({**base, "reason": reason})
-            if st in ("Short build-up", "Long build-up", "Short covering", "Long unwinding"):
-                rejected.append({**base, "reason": reason})
-            continue
-        base["scoring"] = top5_score(base, sectors)
-        base["v2"] = signals.score_v2(base, base["hourly"], base["info"].get("size_ratio"), base["scoring"]["boost"])
-        ideas.append(base)
-
-    ranked = sorted(ideas, key=lambda x: -x["scoring"]["score"])
-    for i, x in enumerate(ranked[:5], 1):
-        x["top_rank"] = i
-    for i, x in enumerate(sorted(ideas, key=lambda x: -x["v2"]["score"]), 1):
-        x["rank_v2"] = i
-    ideas.sort(key=lambda x: x["signal_time"], reverse=True)
-    others.sort(key=lambda x: x["signal_time"], reverse=True)
-
     # new rules: Price Action and Price+OI tabs
+    # stock rule set v2 (live on both lists since 7 Dec 2026): needs Nifty vs its average from Sector Strength
+    market = None
     try:
-        bb = base_breakouts(candles, now, fut_of, snaps, sectors, extras, banned, lots, today)
+        market = signals.market_state(db, today)
+        if market is None:
+            problems.append("rule set v2: no Nifty closes in ss_records (market check skipped)")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"rule set v2: {exc}"[:200])
+    try:
+        bb = base_breakouts(candles, now, fut_of, snaps, sectors, extras, banned, lots, today, market)
     except Exception as exc:  # noqa: BLE001
         bb = {"pa": [], "po": [], "waiting": [], "po_rejected": [], "chart_rejected": [], "rej_failed": [],
               "late_ok": [], "late_no": []}
         problems.append(f"base breakout rules failed: {exc}"[:240])
         traceback.print_exc()
-
-    # stock rule set v2 in shadow (30 Nov 2026): a verdict on every setup, logged with it; the lists stay v1
-    market = None
-    try:
-        market = signals.market_state(db, today)
-        for lst in bb.values():
-            for x in lst:
-                if isinstance(x, dict) and x.get("side"):
-                    x["v2"] = signals.v2_check(x["side"], x.get("state"), x.get("info") or {}, market)
-        if market is None:
-            problems.append("rule set v2: no Nifty closes in ss_records (market checks skipped)")
-    except Exception as exc:  # noqa: BLE001
-        problems.append(f"rule set v2: {exc}"[:200])
 
     closed = 0
     if not args.dry:
@@ -666,8 +603,7 @@ def main() -> int:
             problems.append(f"journal: {exc}"[:200])
 
     doc = {"ts": now.strftime("%Y-%m-%dT%H:%M"), "scanned": len(symbols), "no_candles": missing[:40],
-           "ideas": ideas, "top5": [x["symbol"] + ":" + x["side"] for x in ranked[:5]],
-           "others": others, "sector_boost_available": bool(sectors), "problems": problems,
+           "sector_boost_available": bool(sectors), "problems": problems,
            # before the day's first hourly candle closes (10:15), signals come from the previous
            # session's candles and the futures check covers only the first minutes of today
            "early": ({"last_candle": last_completed.strftime("%Y-%m-%dT%H:%M"),
@@ -675,12 +611,10 @@ def main() -> int:
                      if last_completed is not None and last_completed.date() < now.date() and now.weekday() < 5
                      and now.strftime("%H:%M") >= "09:15" else None),
            "regime": extras.get("regime"), "fo_ban": sorted(banned), "market": market,
-           # new rules (6 Nov 2026): the two screener tabs. "ideas"/"others" above are the old
-           # 50 EMA cross rules, kept for the Track record only.
+           # the two screener tabs (6 Nov 2026), rule set v2 only since 7 Dec 2026
            "pa": {"ideas": bb["pa"], "others": bb["chart_rejected"]},
            "po": {"ideas": bb["po"], "waiting": bb["waiting"], "rejected": bb["po_rejected"]},
-           "rules": {"ema": config.EF_EMA, "target_r": config.EF_TARGET_R, "max_days": config.EF_MAX_DAYS,
-                     "top5_weights": config.TOP5_WEIGHTS, "sector_boost": config.SECTOR_BOOST}}
+           "rules": "v2"}
     db.put_doc("stock_screener", doc)
     if args.dry:
         print(dry_report(doc))
@@ -693,10 +627,9 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         after.append(f"day log not saved: {exc}"[:200])
     try:
-        # 7 Nov 2026: the Track record follows the current rules only (Price Action, Price+OI).
-        # The old 50 EMA cross ideas are no longer written to the signal log.
-        after.append(signals.write_log(db, signals.log_bb(bb["pa"] + bb["po"] + bb["late_ok"], "idea", doc["ts"]) +
-                                       signals.log_bb(bb["po_rejected"] + bb["rej_failed"] + bb["late_no"], "rejected", doc["ts"])))
+        # 7 Dec 2026 (his decision): the Track record tests only the Top 5 of each tab (rule set v2).
+        # Other ideas, rejected / failed-check setups and base 3 are no longer logged.
+        after.append(signals.write_log(db, signals.log_bb([x for x in bb["pa"] + bb["po"] if x.get("top_rank")], "idea", doc["ts"])))
     except Exception as exc:  # noqa: BLE001
         after.append(f"signal log not written: {exc}"[:220] + (" (run supabase/010_signal_log.sql)" if "signal_log" in str(exc) else ""))
     try:
@@ -708,15 +641,8 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         after.append(f"OI snapshot failed: {exc}"[:220])
 
-    summary = (dry_report(doc) + "\nOld rules: " + f"{doc['ts']}: scanned {len(symbols)} (no candles {len(missing)}), trend switches {len(raw)}, "
-               f"ideas {len(ideas)}, others {len(others)}, sector data {'yes' if sectors else 'no'}, "
-               f"trades closed {closed}, problems {len(problems)}\n"
-               + "\n".join(f"#{x.get('top_rank', '-')} {x['symbol']} {x['side']} {x['signal_time']} "
-                           f"entry {x['levels']['entry']:.2f} stop {x['levels']['stop']:.2f} "
-                           f"target {x['levels']['target']:.2f} {x['futures']['buildup']} "
-                           f"OI {x['futures']['pchg_oi']:+.1f}% score {x['scoring']['score']} {x['scoring']['sector'] or ''}"
-                           for x in ranked[:8])
-               + "\nOthers: " + "; ".join(f"{x['symbol']} {x['side']}: {x['reason']}" for x in others[:12])
+    summary = (dry_report(doc) + f"\n{doc['ts']}: scanned {len(symbols)} (no candles {len(missing)}), "
+               f"sector data {'yes' if sectors else 'no'}, trades closed {closed}, problems {len(problems)}"
                + "\nAfter: " + "; ".join(after))
     print(summary)
     for p in problems[:10]:
