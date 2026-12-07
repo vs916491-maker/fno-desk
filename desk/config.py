@@ -157,7 +157,8 @@ PB_SELL_VIX_RANK_MIN = 30         # ... or VIX rank above 30; otherwise "no trad
 #     flip    -> a directional trade the same day (2 a day allowed): buy the ATM weekly option, or futures + a
 #                V4_HEDGE_DELTA hedge when VIX / IV is spiking; stop V4_DIR_STOP_EM x the expected move, target 1.5x.
 #   Swing, all 5 indices (monthly chain and futures, 7+ days left else next month): hourly base breakout ->
-#     futures + V4_HEDGE_DELTA OTM hedge (best tested), ATM option buying shown and logged as the alternative.
+#     futures + V4_HEDGE_DELTA OTM hedge (best tested); the alternative (shown and logged) is ATM option buying, or a
+#     credit spread on the other side when premium is rich and India VIX is not rising (no naked buying then).
 #     Stop just beyond the breakout candle, target = base height from the breakout level, max V4_SWING_SESSIONS.
 RULESET = "v4"
 V4_SELL_SYMBOLS = ("NIFTY", "SENSEX")
@@ -174,6 +175,8 @@ V4_SELL_STOP = 0.30               # close the strangle when its cost to close is
 V4_DIR_UNTIL = "14:00"            # directional trade after a flip: only up to 14:00 ...
 V4_DIR_FRESH_MIN = 30             # ... and only within 30 minutes of the flip
 V4_DIR_STOP_EM = 0.5              # its stop: 0.5 x the day's expected move against the entry; target 1.5 x that
+V4_CS_SHORT_DELTA, V4_CS_WING_DELTA = 0.30, 0.10   # swing credit spread (rich premium, VIX not rising): backtest
+V4_CS_TAKE = 0.50                 # rich premium PF 1.46 (+Rs 453 a trade); take 50% of the credit
 V4_HEDGE_DELTA = 0.15             # OTM option bought against futures (0.10-0.15 kept most of the edge; 0.30 cost 75%)
 V4_BASE_N = 20                    # swing: base = the last 20 completed hourly candles (10 lost money after costs)
 V4_BASE_RANGE_ADR = 2.0           # base high - low <= 2 x the 20-day average daily range

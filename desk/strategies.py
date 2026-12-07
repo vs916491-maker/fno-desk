@@ -14,8 +14,10 @@ claude/fno-desk-regime-backtest-2026-12-07.md.
                                          futures + a V4_HEDGE_DELTA OTM option instead. Stop V4_DIR_STOP_EM x EM on
                                          spot, target ST_TARGET_R x that, square off 15:15.
     Swing, all 5 indices (monthly chain, 7+ days to expiry else next month; futures)
-      hourly base breakout / breakdown   futures + V4_HEDGE_DELTA OTM option (best tested), and ATM option buying as
-                                         the alternative (target: premium doubles). Stop just beyond the breakout
+      hourly base breakout / breakdown   futures + V4_HEDGE_DELTA OTM option (best tested), and as the alternative
+                                         ATM option buying (target: premium doubles) or, when premium is rich and
+                                         India VIX is not rising, a credit spread on the other side (no naked buying
+                                         on rich premium, his rule). Stop just beyond the breakout
                                          candle, target = base height, time exit at 15:15 of the 3rd session.
 
 Every idea carries its legs (with Greeks), net premium, position Greeks per unit, maximum profit / loss and
@@ -32,7 +34,8 @@ import pandas as pd
 
 from . import config, greeks
 
-GROUP = {"strangle": "Option selling", "long_option": "Option buying", "fut_hedge": "Futures with hedge"}
+GROUP = {"strangle": "Option selling", "long_option": "Option buying", "fut_hedge": "Futures with hedge",
+         "credit_spread": "Option selling"}
 
 
 def _sign(leg) -> int:
@@ -184,7 +187,9 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
         bias = "LONG" if side > 0 else "SHORT"
         F_legs = fut_legs("BUY" if side > 0 else "SELL", fut, g, fwd, exp)
         H = opt_leg(g, okind, config.V4_HEDGE_DELTA, "BUY", exp)
-        prefer_fut = kind_tag == "swing" or spiking
+        lvl = (view.get("premium") or {}).get("level")
+        # his rule 5: no naked option buying as the preferred trade when premium is rich
+        prefer_fut = kind_tag == "swing" or spiking or lvl == "rich"
         if F_legs and H:
             legs = F_legs + [H]
             add("fut_hedge", f"{'Long' if side > 0 else 'Short'} futures + buy {H['strike']:,.0f} {okind}", bias, legs, [],
@@ -193,6 +198,23 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                 f"Stop {stop:,.0f}, target {tgt:,.0f} on spot; {sessions_word}."
                 + (" SENSEX has no futures feed: the future is a synthetic (ATM call and put)." if F_legs[0]["type"] != "FUT" else ""),
                 spot_rules(legs, stop, tgt), {"role": "main" if prefer_fut else "alternative"})
+        # swing on rich premium with VIX not rising (his rules 3 and 5, 7 Dec 2026): no naked buying; the alternative
+        # is a credit spread on the other side (sell V4_CS_SHORT_DELTA, buy V4_CS_WING_DELTA), take 50% of the credit
+        vix_pct = (view.get("vol") or {}).get("vix_pct")
+        if kind_tag == "swing" and lvl == "rich" and (vix_pct is None or vix_pct <= 0):
+            Sh = opt_leg(g, okind, config.V4_CS_SHORT_DELTA, "SELL", exp)
+            Wg = opt_leg(g, okind, config.V4_CS_WING_DELTA, "BUY", exp)
+            if Sh and Wg and (Sh["strike"] - Wg["strike"]) * side > 0:
+                credit = Sh["ltp"] - Wg["ltp"]
+                if credit > 0:
+                    legs = [Sh, Wg]
+                    r = spot_rules(legs, stop, tgt)
+                    r.update({"target_pnl": round(config.V4_CS_TAKE * credit, 2), "pnl_target": True})
+                    add("credit_spread", f"{'Bull put' if side > 0 else 'Bear call'} spread {Sh['strike']:,.0f}/{Wg['strike']:,.0f}", bias, legs, [], 70,
+                        f"{mode_word}, rich premium and India VIX not rising: sell the {Sh['strike']:,.0f} {okind} (delta {abs(Sh['delta']):.2f}), "
+                        f"buy the {Wg['strike']:,.0f} {okind} for {credit:,.1f} credit. Take {config.V4_CS_TAKE * 100:.0f}% of the credit; "
+                        f"stop when spot reaches {stop:,.0f}; {sessions_word}.", r, {"role": "alternative"})
+            return                                          # rich premium on a swing: no naked buying at all
         k = _atm(g, fwd)
         L = leg_at(g, kind, k, "BUY", exp) if k else None
         if L:
@@ -272,7 +294,8 @@ def exit_text(mode: str, idea: dict) -> str:
     parts = []
     if r.get("spot_stop"):
         parts.append(f"Stop if spot reaches {r['spot_stop']:,.0f}, target {r['spot_target']:,.0f}"
-                     + (f" or a gain of {r['target_pnl']:,.1f} pts per unit (premium doubles)" if idea.get("strategy") == "long_option" and mode == "swing" else ""))
+                     + (f" or a gain of {r['target_pnl']:,.1f} pts per unit (premium doubles)" if idea.get("strategy") == "long_option" and mode == "swing" else "")
+                + (f" or a gain of {r['target_pnl']:,.1f} pts per unit ({config.V4_CS_TAKE * 100:.0f}% of the credit)" if idea.get("strategy") == "credit_spread" else ""))
     elif r.get("exit_band"):
         parts.append(f"Close if spot leaves {r['exit_band'][0]:,.0f}–{r['exit_band'][1]:,.0f}"
                      + (f" or India VIX passes {r['exit_vix']:,.2f}" if r.get("exit_vix") else "")
