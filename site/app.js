@@ -1081,6 +1081,72 @@ function ideaRows(view, lots, took) {
 }
 
 const ENGINE_START = "2026-11-23";   // first market day of the Greeks engine; older rows used the 5-factor score (±5)
+/* Top 5 index ideas across all indices (7 Dec 2026, his request: same look as the stock screener's Top 5, with a
+   Swing / Intraday box by the name). Only ideas that pass their checks; one card per trade (the main structure, the
+   alternative as a line inside). Ranked by backtest strength (his choice): swing breakout (futures + hedge PF 1.13
+   over 3 years) > intraday strangle on rich premium > on normal premium > directional after a flip (unproven); ties
+   by reward vs risk (swing) or freshness (flip). */
+const TOP_GROUP = { swing: [1, "Swing breakout · backtest PF 1.13 (3 years)"], rich: [2, "Range day, rich premium · backtest +₹797 a day"],
+  normal: [3, "Range day, normal premium · backtest ≈ flat"], directional: [4, "After a flip · unproven in the backtest"] };
+function indexTop(views, lots, took, pickSym) {
+  const cards = [];
+  ["swing", "intraday"].forEach((mode) => Object.values((views || {})[mode] || {}).forEach((v) => {
+    const ok = (v.ideas || []).filter((i) => i.ok);
+    if (!ok.length) return;
+    const main = ok.find((i) => i.role === "main") || ok[0];
+    const alt = ok.find((i) => i !== main);
+    const st = v.swing_setup || {}, rg = v.regime || {};
+    const kind = mode === "swing" ? "swing" : main.strategy === "strangle" ? ((v.premium || {}).level === "rich" ? "rich" : "normal") : "directional";
+    const tie = kind === "swing" ? (st.risk ? st.reward / st.risk : 0) : kind === "directional" ? -(rg.flip_age || 0) : ((v.premium || {}).level === "rich" ? 1 : 0);
+    cards.push({ v, mode, main, alt, kind, grp: TOP_GROUP[kind][0], tie });
+  }));
+  cards.sort((a, b) => a.grp - b.grp || b.tie - a.tie);
+  const top = cards.slice(0, 5);
+  const box = (mode) => h("span", { class: `mode-box ${mode}`, title: mode === "swing" ? "Swing: monthly futures / options, up to 3 sessions" : "Intraday: weekly options, square off by 3:15 pm" },
+    mode === "swing" ? "Swing" : "Intraday");
+  const legsTxt = (i) => (i.legs || []).map((l) => `${l.action === "BUY" ? "Buy" : "Sell"} ${l.type === "FUT" ? "futures" : `${fmt0(l.strike)} ${l.type}`}${l.synthetic ? " (synthetic)" : ""} @ ${fmt(l.ltp)}`).join(" · ");
+  const card = (c, k) => {
+    const { v, mode, main, alt } = c, lot = lots[v.symbol], r = main.rules || {}, st = v.swing_setup || {}, rg = v.regime || {};
+    const side = main.bias === "LONG" ? "LONG" : main.bias === "SHORT" ? "SHORT" : null;
+    const sub = mode === "swing"
+      ? `Hourly ${st.side > 0 ? "breakout above" : "breakdown below"} a ${st.base_height ? "20-candle" : ""} base · candle ${String(st.candle_ts || "").slice(11, 16)}, enter at the next snapshot`
+      : main.strategy === "strangle" ? `Range day, ${(v.premium || {}).level} premium · enter 9:30–10:30`
+      : `Range broke ${rg.flip_side > 0 ? "up" : "down"} at ${String(rg.flip_ts || "").slice(11, 16)} · ${rg.flip_reason || ""}`;
+    const lv = main.strategy === "strangle"
+      ? h("div", { class: "lv" },
+          h("div", null, h("span", null, "Credit"), h("b", null, fmt(main.net)), lot ? h("small", null, inr(main.net * lot)) : null),
+          h("div", null, h("span", null, "Stop (30%)"), h("b", null, lot ? inr(r.stop_pnl * lot) : fmt(r.stop_pnl))),
+          h("div", null, h("span", null, "Exit band"), h("b", null, r.exit_band ? `${fmt0(r.exit_band[0])}–${fmt0(r.exit_band[1])}` : "–")))
+      : h("div", { class: "lv" },
+          h("div", null, h("span", null, "Spot now"), h("b", null, fmt(v.spot))),
+          h("div", null, h("span", null, mode === "swing" ? "Stop (candle)" : "Stop (0.5× EM)"), h("b", null, fmt(r.spot_stop))),
+          h("div", null, h("span", null, mode === "swing" ? "Target (base height)" : "Target 1.5×"), h("b", null, fmt(r.spot_target))));
+    const risk = Math.abs((r.spot_stop || 0) - v.spot), rew = Math.abs((r.spot_target || 0) - v.spot);
+    return h("div", { class: "idea top" },
+      h("h3", null, h("span", null, h("span", { class: "rank" }, `#${k + 1}`), " ", v.symbol, " ", chartLink(v.symbol, "fut", mode === "swing" ? "60" : "15"), " ", box(mode)),
+        h("small", null, `${mode === "swing" ? "monthly" : "weekly"} ${dayLabel(v.expiry)} (${v.dte}d)`)),
+      h("div", { class: "btn-row" }, side ? sideTag(side) : h("span", { class: "side none" }, h("i"), "Neutral (range)"),
+        h("span", { class: "meta" }, sub)),
+      h("div", { class: `trade-name ${side === "LONG" ? "long" : side === "SHORT" ? "short" : "neutral"}` }, main.name),
+      lot ? h("div", { class: "btn-row" }, h("span", { class: "flag fno" }, `lot ${lot}`)) : null,
+      lv,
+      h("div", { class: "meta" }, legsTxt(main)),
+      mode === "swing" ? h("div", { class: "meta" }, `Base ${fmt0(st.base_low)}–${fmt0(st.base_high)} (height ${fmt0(st.base_height)}${isNum(st.base_adr) ? `, ${st.base_adr}× the daily range` : ""}); reward ${fmt0(rew)} vs risk ${fmt0(risk)} from here (${risk ? (rew / risk).toFixed(1) : "–"}×).`)
+        : main.strategy === "strangle" ? h("div", { class: "meta" }, `Premium: ${(v.premium || {}).note || "–"}. Naked: closed when the day flips (spot leaves the band or India VIX passes ${r.exit_vix ?? "–"}), at a 30% loss or 3:15 pm.`)
+        : h("div", { class: "meta" }, `Reward ${fmt0(rew)} vs risk ${fmt0(risk)} on spot; square off by 3:15 pm.`),
+      alt ? h("div", { class: "meta" }, h("b", null, "Alternative: "), `${legsTxt(alt)}${alt.strategy === "long_option" && mode === "swing" ? "; also exits when the premium doubles" : ""}.`) : null,
+      h("div", { class: "meta" }, h("b", null, "Exit: "), main.exit),
+      h("div", { class: "meta muted" }, TOP_GROUP[c.kind][1]),
+      h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(v, main) }, "I took this trade"),
+        alt ? h("button", { class: "btn small", type: "button", onclick: () => took(v, alt) }, "Took the alternative") : null,
+        h("button", { class: "btn small", type: "button", onclick: () => pickSym(v.symbol) }, `${v.symbol} details`)));
+  };
+  return h("section", null, h("div", { class: "section-head", style: "margin-top:6px" }, h("h3", { style: "margin:0" }, "Top 5 index ideas (all indices)"),
+      h("p", null, "Ranked by backtest strength: swing breakout, then range-day strangle (rich, then normal premium), then directional after a flip")),
+    top.length ? h("div", { class: "ideas" }, top.map(card))
+      : h("p", { class: "empty" }, "No index idea passes its checks right now. Short strangles are offered 9:30–10:30 on NIFTY / SENSEX range days; swing ideas appear when an hourly base breaks out (any index); a directional idea follows a flip."));
+}
+
 /* Suggested trades for the selected index (bottom of the F&O Index Screener tab since 6 Dec 2026; was its own tab
    "Suggested index trades"). Rule set v4 since 7 Dec 2026: the market condition decides intraday vs swing, so there
    is no Intraday / Swing switch. Intraday (NIFTY / SENSEX, weekly chain): range day = short strangle, flip = a
@@ -1089,7 +1155,7 @@ const ENGINE_START = "2026-11-23";   // first market day of the Greeks engine; o
 function indexTradesSection(d, histAll, eventsAll, sym, sig) {
   const hist = histAll.filter((r) => String(r.day) >= ENGINE_START && r.symbol === sym);
   const events = eventsAll.filter((e) => String(e.ts).slice(0, 10) >= ENGINE_START && e.symbol === sym);
-  const head = h("div", { class: "section-head" }, h("h2", null, `Suggested trades · ${sym}`),
+  const head = h("div", { class: "section-head" }, h("h2", null, "Suggested trades"),
     h("p", null, d ? `Market condition + Greeks, every 15 minutes; last update ${when(d.ts)}` : ""));
   if (!d) return h("section", null, head, h("p", { class: "empty" }, "No snapshot yet."));
   const lots = d.lot_sizes || {};
@@ -1161,7 +1227,11 @@ function indexTradesSection(d, histAll, eventsAll, sym, sig) {
       h("td", null, isNum(e.score) ? `${e.score > 0 ? "+" : ""}${e.score}` : "–"), h("td", null, fmt(e.spot)),
       h("td", { class: "l" }, (e.signal && e.signal.best) || "–"))))) : null;
 
-  return h("section", { id: "trades" }, head, rulesNote, panel,
+  const pickSym = (s2) => { state.idx = s2; store("desk-idx", s2); route(); setTimeout(() => { const el = document.getElementById("idx-detail"); if (el) el.scrollIntoView({ behavior: "smooth" }); }, 300); };
+  return h("section", { id: "trades" }, head, rulesNote, indexTop(d.views, lots, took, pickSym),
+    h("div", { class: "section-head", id: "idx-detail", style: "margin-top:18px" }, h("h3", { style: "margin:0" }, `${sym}: market condition and all ideas`),
+      h("p", null, "Click an index card at the top of the tab to switch")),
+    panel,
     h("section", null, h("div", { class: "section-head" }, h("h2", null, `${sym}: swing signals as they formed`), h("p", null, "Last 8 days. From 8 Dec 2026 a signal = an hourly base breakout (rule set v4); before that, the direction score")),
       setupTable ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, setupTable)) : h("p", { class: "empty" }, `No swing signal has formed for ${sym} yet.`)),
     histTable ? h("section", null, h("div", { class: "section-head" }, h("h2", null, `${sym}: 3:15 pm swing state, recent days`), h("p", null, "From 23 Nov 2026")), h("div", { class: "panel" }, h("div", { class: "table-scroll" }, histTable))) : null);
@@ -2006,6 +2076,7 @@ function viewReadme(app) {
       list([
         "Why: the Index Track Record review of 7 Dec 2026 showed option buying and futures ideas losing on a direction score that was right about half the time; only premium selling made money. His design (7 Dec 2026): pick the structure from the market condition, intraday or swing, and test it first. Backtest: 3 years of hourly candles for all 5 indices and 60 sessions of 15-minute NIFTY / SENSEX, options priced from India VIX and checked against our own stored chains (project doc fno-desk-regime-backtest-2026-12-07). Rule sets v1 / v2 were deleted on 7 Dec 2026; v3 was replaced the same evening before it ran.",
         "There is no Intraday / Swing switch: each index shows its intraday condition (NIFTY / SENSEX only) and its swing condition, with the ideas for each. BANKNIFTY, FINNIFTY and MIDCPNIFTY have only monthly options, so they get swing ideas only.",
+        "Top 5 index ideas (all indices), at the top of Suggested trades: the ideas that pass their checks right now, one card per trade (main structure; the alternative as a line inside), each with a Swing or Intraday box by the name. Ranked by backtest strength: swing breakout first (futures + hedge, profit factor 1.13 over 3 years), then range-day strangles on rich premium, then on normal premium, then the directional trade after a flip (unproven); ties by reward vs risk (swing) or the freshest flip.",
       ]),
       h("h3", { class: "readme-h" }, "Intraday, NIFTY and SENSEX (weekly chain)"),
       tbl(["Condition", "How it is read", "Idea", "Exit"], [
