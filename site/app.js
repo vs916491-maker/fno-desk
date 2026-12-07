@@ -870,6 +870,7 @@ function greeksRead(sym, expiry, sig, chains, onlyMode = null) {
   const head = h("div", { class: "section-head", style: "margin-top:4px" }, h("h3", { style: "margin:0" }, "What the Greeks favour"),
     h("p", null, sig ? `Rules v4 · ${when(sig.ts)}` : "Rules v4"));
   if (!sig || !sig.views) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "No suggested-trades snapshot yet."));
+  if (!isV4(sig)) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "Waiting for the first snapshot under rule set v4 (market hours, from 9:15 am); the last one was made by the old engine."));
   const HOLD = { intraday: "Intraday (square off by 3:15 pm)", swing: "Swing (up to 3 sessions)" };
   const views = ["intraday", "swing"].filter((m) => !onlyMode || m === onlyMode).map((m) => [m, viewOf(((sig.views || {})[m] || {})[sym])])
     .filter(([, v]) => v && String(v.expiry).slice(0, 10) === String(expiry).slice(0, 10));
@@ -1088,11 +1089,15 @@ const ENGINE_START = "2026-11-23";   // first market day of the Greeks engine; o
    by reward vs risk (swing) or freshness (flip). */
 const TOP_GROUP = { swing: [1, "Swing breakout · backtest PF 1.13 (3 years)"], rich: [2, "Range day, rich premium · backtest +₹797 a day"],
   normal: [3, "Range day, normal premium · backtest ≈ flat"], directional: [4, "After a flip · unproven in the backtest"] };
-function indexTop(views, lots, took, pickSym) {
+const V4_STRATS = new Set(["strangle", "long_option", "fut_hedge"]);
+const isV4 = (d) => !!d && d.engine === "regime-v4";      // snapshots from the old engines carry v1 ideas
+function indexTop(views, lots, took, pickSym, v4 = true) {
+  if (!v4) return h("section", null, h("div", { class: "section-head", style: "margin-top:6px" }, h("h3", { style: "margin:0" }, "Top 5 index ideas (all indices)")),
+    h("p", { class: "empty" }, "Waiting for the first snapshot under rule set v4: it runs in market hours (from 9:15 am). The last snapshot was made by the old engine, so its ideas are not shown."));
   const cards = [];
   ["swing", "intraday"].forEach((mode) => Object.values((views || {})[mode] || {}).forEach((v) => {
-    const ok = (v.ideas || []).filter((i) => i.ok);
-    if (!ok.length) return;
+    const ok = (v.ideas || []).filter((i) => i.ok && V4_STRATS.has(i.strategy));
+    if (!ok.length || (mode === "swing" && !(v.swing_setup || {}).side) || (mode === "intraday" && !v.regime)) return;
     const main = ok.find((i) => i.role === "main") || ok[0];
     const alt = ok.find((i) => i !== main);
     const st = v.swing_setup || {}, rg = v.regime || {};
@@ -1189,7 +1194,7 @@ function indexTradesSection(d, histAll, eventsAll, sym, sig) {
         h("div", { class: "note" }, note),
         mode === "intraday" && vv && vv.premium ? h("div", { class: "note" }, `Premium: ${vv.premium.note}.`) : null);
     };
-    const ideasBlock = (mode, vv) => vv ? [
+    const ideasBlock = (mode, vv) => !isV4(d) ? (mode === "swing" ? h("p", { class: "empty", style: "margin-top:12px" }, "Ideas appear with the first rule set v4 snapshot (market hours, from 9:15 am).") : null) : vv ? [
       h("div", { class: "section-head", style: "margin:14px 0 6px" }, h("h3", { style: "margin:0;font-size:15px" }, mode === "intraday" ? "Intraday ideas" : "Swing ideas"),
         h("p", null, `${mode === "intraday" ? "Weekly" : "Monthly"} expiry ${dayLabel(vv.expiry)} (${vv.dte}d). Greyed ideas fail a check.`)),
       ideaRows(vv, lots, took)] : null;
@@ -1228,7 +1233,7 @@ function indexTradesSection(d, histAll, eventsAll, sym, sig) {
       h("td", { class: "l" }, (e.signal && e.signal.best) || "–"))))) : null;
 
   const pickSym = (s2) => { state.idx = s2; store("desk-idx", s2); route(); setTimeout(() => { const el = document.getElementById("idx-detail"); if (el) el.scrollIntoView({ behavior: "smooth" }); }, 300); };
-  return h("section", { id: "trades" }, head, rulesNote, indexTop(d.views, lots, took, pickSym),
+  return h("section", { id: "trades" }, head, rulesNote, indexTop(d.views, lots, took, pickSym, isV4(d)),
     h("div", { class: "section-head", id: "idx-detail", style: "margin-top:18px" }, h("h3", { style: "margin:0" }, `${sym}: market condition and all ideas`),
       h("p", null, "Click an index card at the top of the tab to switch")),
     panel,
