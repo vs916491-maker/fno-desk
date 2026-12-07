@@ -215,8 +215,8 @@ def realised_vol(closes: pd.Series | None, n: int) -> float | None:
 
 def vol_regime(mode, atm_iv, ref, vix, rv10, vix_days: pd.Series | None, rv5: float | None = None) -> dict:
     """Volatility state from three votes (VIX level, ATM IV vs realised, VIX rank) and its trend.
-    v1 judges IV against 10-day realised; v2 (30 Nov 2026) against the lower of 5- and 10-day, so a market that
-    has gone quiet does not make options look cheap on last week's movement. Both are returned (v2 under "v2")."""
+    IV is judged against the lower of 5- and 10-day realised (RV_FORECAST "min", 30 Nov 2026; the only reading since
+    7 Dec 2026), so a market that has gone quiet does not make options look cheap on last week's movement."""
     v, vpct = (vix or {}).get("last"), (vix or {}).get("pchange")
     base, notes = 0, []
     if v is not None:
@@ -241,8 +241,7 @@ def vol_regime(mode, atm_iv, ref, vix, rv10, vix_days: pd.Series | None, rv5: fl
 
     rv_f = min(x for x in (rv5, rv10) if x is not None) if config.RV_FORECAST == "min" and (rv5 or rv10) else rv10
     word_f = ("5-day" if rv_f == rv5 and rv_f != rv10 else "10-day") + " realised"
-    vote1, ivrv1, note1 = ivrv_vote(rv10, "10-day realised")
-    vote2, ivrv2, note2 = ivrv_vote(rv_f, word_f)
+    vote_f, ivrv_f, note_f = ivrv_vote(rv_f, word_f)
     rank, rvote, rnote = None, 0, None
     if v is not None and vix_days is not None and len(vix_days) >= config.VIX_RANK_MIN_DAYS:
         lo, hi = float(vix_days.min()), float(vix_days.max())
@@ -262,31 +261,18 @@ def vol_regime(mode, atm_iv, ref, vix, rv10, vix_days: pd.Series | None, rv5: fl
         return {"state": "cheap" if votes <= -1 else "rich" if votes >= 1 else "normal", "votes": votes,
                 "iv_rv": ivrv, "rv": rv, "note": "; ".join(n) + "."}
 
-    out = {**pack(vote1, ivrv1, note1, rv10), "trend": trend, "vix": v, "vix_pct": vpct, "atm_iv": atm_iv,
+    return {**pack(vote_f, ivrv_f, note_f, rv_f), "trend": trend, "vix": v, "vix_pct": vpct, "atm_iv": atm_iv,
            "rv10": rv10, "rv5": rv5, "vix_rank": rank, "d_iv": d_iv}
-    out["v2"] = pack(vote2, ivrv2, note2, rv_f)
-    return out
-
-
-def view_v2(v: dict, now: datetime) -> dict:
-    """Rule set v2 view (30 Nov 2026): v2 volatility state, a direction needs |score| >= V2_EDGE_MODERATE, and the
-    volatility playbook. Everything else is the v1 view."""
-    vol = {**v["vol"], **v["vol"]["v2"]}
-    direction, strength = v["direction"], v["strength"]
-    if direction != "NEUTRAL" and abs(v["score"]) < config.V2_EDGE_MODERATE:
-        direction, strength = "NEUTRAL", ""
-    return {**v, "vol": vol, "direction": direction, "strength": strength, "ruleset": "v2",
-            "playbook": playbook(v["mode"], v["spot"], vol, v["gamma"], now)}
 
 
 def playbook(mode: str, spot: float, vol: dict, gam: dict, now: datetime) -> dict:
     """Which family of ideas the market supports (30 Nov 2026).
 
-    long_vol      2+ long-volatility triggers: option buying, long straddle, debit spreads
-    pinned_sell   spot inside the gamma walls, volatility not expanding, IV >= realised or VIX rank > 30:
-                  iron condor at the walls, credit spreads
-    pinned_cheap  pinned, but IV is too cheap to sell and there is no trigger to buy: no trade
-    no_vol_edge   neither: directional ideas without long volatility (debit spread, futures + covered option / collar)
+    Shown in the "What the Greeks favour" box only (7 Dec 2026: rule set v3 does not use it).
+    long_vol      2+ long-volatility triggers (gamma breakout, low VIX rank + rising realised, event, shifting wall)
+    pinned_sell   spot inside the gamma walls, volatility not expanding, IV >= realised or VIX rank > 30
+    pinned_cheap  pinned, but IV is too cheap to sell and there is no trigger to buy
+    no_vol_edge   neither
     """
     trig = []
     if str(gam.get("regime", "")).startswith("breakout"):
@@ -390,7 +376,7 @@ def build_view(mode: str, symbol: str, g: pd.DataFrame, info: dict, expiry, now:
     gam = gamma_regime(spot, info, em, ref)
     if wsum < 60:
         warnings.append("Few factors available yet (early in the day or no history): treat the score with care.")
-    return {"symbol": symbol, "mode": mode, "ruleset": "v1", "ts": now.strftime("%Y-%m-%dT%H:%M:00"), "spot": spot,
+    return {"symbol": symbol, "mode": mode, "ruleset": config.RULESET, "ts": now.strftime("%Y-%m-%dT%H:%M:00"), "spot": spot,
             "fwd": info.get("fwd"), "fwd_src": info.get("fwd_src"), "expiry": str(expiry),
             "dte": (expiry - now.date()).days, "score": score, "direction": direction, "strength": strength,
             "factors": factors, "vol": vol, "gamma": gam, "em": em, "em_sessions": sessions,

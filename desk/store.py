@@ -131,6 +131,9 @@ class Local:
                     return str(v) in val.strip("()").split(",")
                 if op == "is":
                     return False
+                if op == "like":
+                    import fnmatch
+                    return fnmatch.fnmatchcase(str(v), val)
                 return True
             rows = [x for x in rows if ok(x)]
         return rows

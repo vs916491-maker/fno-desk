@@ -1,8 +1,7 @@
 """Index Track Record and My Index Trades (22 Nov 2026).
 
-Index Track Record (table index_ideas): every idea that passes its checks on Suggested index
-trades is logged the first time it appears (one per day, mode, index, strategy and bias; not
-again while the same one is still open). It is filled at the NEXT 15-minute snapshot's prices
+Index Track Record (table index_ideas): the first idea of the day that passes its checks on the
+F&O Index Screener is logged, at most one per index per day (rule set v3, 7 Dec 2026). It is filled at the NEXT 15-minute snapshot's prices
 (no look-ahead), then marked every 15 minutes with the chain's LTPs and closed by its own
 rules: stop / target on P&L per unit (or on spot for the futures ideas), time exit (intraday
 15:15; swing after 5 sessions or the day before expiry), or expiry. Delta-hedged ideas add a
@@ -109,61 +108,41 @@ def _value(sym, legs, hedges, mk: Marker, hedge_px: float | None):
     return pnl, delta, hedge_px
 
 
-def _rs(key: str) -> str:
-    """Rule set from an index_ideas key: v1 keys have no suffix (format kept from 23 Nov), others end in |v2 etc."""
-    tail = str(key).rsplit("|", 1)[-1]
-    return tail if tail.startswith("v") and tail[1:].isdigit() else "v1"
-
-
 def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
-    """Insert ideas that pass their checks (status pending, filled at the next snapshot).
-    Every rule set is logged (30 Nov 2026): a view's "alt" (the other rule set) is logged next to it, tagged
-    info.ruleset. The first idea logged each day for a mode / index / direction / rule set is the "primary" one
-    (info.primary): the record can then be read one bet per view instead of every structure stacked on it."""
+    """Insert the best idea that passes its checks (status pending, filled at the next snapshot).
+    Rule set v3 (7 Dec 2026): at most V3_MAX_PER_DAY ideas per index and mode per day, the first that passes;
+    keys end in |v3. Rule sets v1 / v2 and their rows were deleted on 7 Dec 2026."""
     try:
-        live = db.select("index_ideas", {"status": "in.(pending,open)", "select": "mode,symbol,strategy,bias,key"})
-        today = db.select("index_ideas", {"day": f"eq.{day_s}", "select": "mode,symbol,bias,key"})
+        today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{config.RULESET}", "select": "mode,symbol"})
     except Exception:  # noqa: BLE001
-        live, today = [], []
-    busy = {(r["mode"], r["symbol"], r["strategy"], r["bias"], _rs(r["key"])) for r in live}
-    seen = {(r["mode"], r["symbol"], r["bias"], _rs(r["key"])) for r in today}
-    allv = []
-    for v in views:
-        allv.append(v)
-        if v.get("alt"):
-            allv.append({**v, **v["alt"]})
+        today = []
+    count: dict = {}
+    for r in today:
+        count[(r["mode"], r["symbol"])] = count.get((r["mode"], r["symbol"]), 0) + 1
     rows = []
-    for v in allv:
-        rs = v.get("ruleset") or "v1"
-        ideas = v.get("ideas") or []
-        best = next((i for i in ideas if i["ok"]), None)
-        for i in ideas:
-            if not i["ok"]:
-                continue
-            k = (v["mode"], v["symbol"], i["strategy"], i["bias"], rs)
-            if k in busy:
-                continue
-            busy.add(k)
-            view_k = (v["mode"], v["symbol"], i["bias"], rs)
-            primary = view_k not in seen
-            seen.add(view_k)
-            rows.append({
-                "key": f"{day_s}|{v['mode']}|{v['symbol']}|{i['strategy']}|{i['bias']}" + ("" if rs == "v1" else f"|{rs}"),
-                "day": day_s, "mode": v["mode"], "symbol": v["symbol"], "strategy": i["strategy"],
-                "name": i["name"], "bias": i["bias"], "score": v["score"], "strength": v["strength"] or None,
-                "logged_ts": ts, "status": "pending", "lot_size": lots.get(v["symbol"]),
-                "legs": [{k2: l[k2] for k2 in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k2) is not None}
-                         for l in i["legs"]],
-                "rules": {**i["rules"], "time_exit": time_exit(v["mode"], date.fromisoformat(day_s), date.fromisoformat(v["expiry"]))},
-                "info": {"ruleset": rs, "primary": primary,
-                         "playbook": (v.get("playbook") or {}).get("state") if rs != "v1" else None,
-                         "best": best is i, "fit": i["fit"], "group": i["group"], "vol": v["vol"]["state"],
-                         "vol_trend": v["vol"]["trend"], "gamma": v["gamma"]["regime"], "spot": v["spot"],
-                         "expiry": v["expiry"], "net": i["net"], "net_kind": i["net_kind"],
-                         "max_loss": i["max_loss"], "max_profit": i["max_profit"],
-                         "factors": {f["key"]: f["points"] for f in v["factors"]}},
-                "hedges": [],
-            })
+    for v in views:
+        rs = v.get("ruleset") or config.RULESET
+        i = next((x for x in (v.get("ideas") or []) if x["ok"]), None)
+        k = (v["mode"], v["symbol"])
+        if i is None or count.get(k, 0) >= config.V3_MAX_PER_DAY:
+            continue
+        count[k] = count.get(k, 0) + 1
+        rows.append({
+            "key": f"{day_s}|{v['mode']}|{v['symbol']}|{i['strategy']}|{i['bias']}|{rs}",
+            "day": day_s, "mode": v["mode"], "symbol": v["symbol"], "strategy": i["strategy"],
+            "name": i["name"], "bias": i["bias"], "score": v["score"], "strength": v["strength"] or None,
+            "logged_ts": ts, "status": "pending", "lot_size": lots.get(v["symbol"]),
+            "legs": [{k2: l[k2] for k2 in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k2) is not None}
+                     for l in i["legs"]],
+            "rules": {**i["rules"], "time_exit": time_exit(v["mode"], date.fromisoformat(day_s), date.fromisoformat(v["expiry"]))},
+            "info": {"ruleset": rs, "playbook": (v.get("playbook") or {}).get("state"),
+                     "fit": i["fit"], "group": i["group"], "vol": v["vol"]["state"],
+                     "vol_trend": v["vol"]["trend"], "gamma": v["gamma"]["regime"], "spot": v["spot"],
+                     "expiry": v["expiry"], "net": i["net"], "net_kind": i["net_kind"],
+                     "max_loss": i["max_loss"], "max_profit": i["max_profit"],
+                     "factors": {f["key"]: f["points"] for f in v["factors"]}},
+            "hedges": [],
+        })
     if rows:
         db.insert_new("index_ideas", rows, "key")
     return len(rows)
