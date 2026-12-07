@@ -843,7 +843,7 @@ function wallEvents(rows) {
    suggested trades never disagree. Intraday = weekly chain for NIFTY/SENSEX (monthly for the rest, which get no
    intraday ideas); swing = monthly. Display only, nothing is logged. */
 const FAMILY = { strangle: "Short strangle (range day)", long_option: "Option buying",
-  fut_hedge: "Futures + OTM option hedge" };
+  fut_hedge: "Futures + OTM option hedge", credit_spread: "Credit spread (rich premium)" };
 const viewOf = (v) => v || null;
 const famOf = (i) => FAMILY[i.strategy] || STRAT_NAME[i.strategy] || i.group;
 const PREMIUM_WORD = { rich: "Rich premium", normal: "Normal premium", low: "Very low premium" };
@@ -870,6 +870,7 @@ function greeksRead(sym, expiry, sig, chains, onlyMode = null) {
   const head = h("div", { class: "section-head", style: "margin-top:4px" }, h("h3", { style: "margin:0" }, "What the Greeks favour"),
     h("p", null, sig ? `Rules v4 · ${when(sig.ts)}` : "Rules v4"));
   if (!sig || !sig.views) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "No suggested-trades snapshot yet."));
+  if (!isV4(sig)) return h("div", { class: "panel read-box" }, head, h("p", { class: "empty" }, "Waiting for the first snapshot under rule set v4 (market hours, from 9:15 am); the last one was made by the old engine."));
   const HOLD = { intraday: "Intraday (square off by 3:15 pm)", swing: "Swing (up to 3 sessions)" };
   const views = ["intraday", "swing"].filter((m) => !onlyMode || m === onlyMode).map((m) => [m, viewOf(((sig.views || {})[m] || {})[sym])])
     .filter(([, v]) => v && String(v.expiry).slice(0, 10) === String(expiry).slice(0, 10));
@@ -1088,11 +1089,15 @@ const ENGINE_START = "2026-11-23";   // first market day of the Greeks engine; o
    by reward vs risk (swing) or freshness (flip). */
 const TOP_GROUP = { swing: [1, "Swing breakout · backtest PF 1.13 (3 years)"], rich: [2, "Range day, rich premium · backtest +₹797 a day"],
   normal: [3, "Range day, normal premium · backtest ≈ flat"], directional: [4, "After a flip · unproven in the backtest"] };
-function indexTop(views, lots, took, pickSym) {
+const V4_STRATS = new Set(["strangle", "long_option", "fut_hedge", "credit_spread"]);
+const isV4 = (d) => !!d && d.engine === "regime-v4";      // snapshots from the old engines carry v1 ideas
+function indexTop(views, lots, took, pickSym, v4 = true) {
+  if (!v4) return h("section", null, h("div", { class: "section-head", style: "margin-top:6px" }, h("h3", { style: "margin:0" }, "Top 5 index ideas (all indices)")),
+    h("p", { class: "empty" }, "Waiting for the first snapshot under rule set v4: it runs in market hours (from 9:15 am). The last snapshot was made by the old engine, so its ideas are not shown."));
   const cards = [];
   ["swing", "intraday"].forEach((mode) => Object.values((views || {})[mode] || {}).forEach((v) => {
-    const ok = (v.ideas || []).filter((i) => i.ok);
-    if (!ok.length) return;
+    const ok = (v.ideas || []).filter((i) => i.ok && V4_STRATS.has(i.strategy));
+    if (!ok.length || (mode === "swing" && !(v.swing_setup || {}).side) || (mode === "intraday" && !v.regime)) return;
     const main = ok.find((i) => i.role === "main") || ok[0];
     const alt = ok.find((i) => i !== main);
     const st = v.swing_setup || {}, rg = v.regime || {};
@@ -1134,7 +1139,7 @@ function indexTop(views, lots, took, pickSym) {
       mode === "swing" ? h("div", { class: "meta" }, `Base ${fmt0(st.base_low)}–${fmt0(st.base_high)} (height ${fmt0(st.base_height)}${isNum(st.base_adr) ? `, ${st.base_adr}× the daily range` : ""}); reward ${fmt0(rew)} vs risk ${fmt0(risk)} from here (${risk ? (rew / risk).toFixed(1) : "–"}×).`)
         : main.strategy === "strangle" ? h("div", { class: "meta" }, `Premium: ${(v.premium || {}).note || "–"}. Naked: closed when the day flips (spot leaves the band or India VIX passes ${r.exit_vix ?? "–"}), at a 30% loss or 3:15 pm.`)
         : h("div", { class: "meta" }, `Reward ${fmt0(rew)} vs risk ${fmt0(risk)} on spot; square off by 3:15 pm.`),
-      alt ? h("div", { class: "meta" }, h("b", null, "Alternative: "), `${legsTxt(alt)}${alt.strategy === "long_option" && mode === "swing" ? "; also exits when the premium doubles" : ""}.`) : null,
+      alt ? h("div", { class: "meta" }, h("b", null, "Alternative: "), `${legsTxt(alt)}${alt.strategy === "long_option" && mode === "swing" ? "; also exits when the premium doubles" : alt.strategy === "credit_spread" ? "; rich premium and VIX not rising, so a credit spread instead of buying; takes 50% of the credit" : ""}.`) : null,
       h("div", { class: "meta" }, h("b", null, "Exit: "), main.exit),
       h("div", { class: "meta muted" }, TOP_GROUP[c.kind][1]),
       h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(v, main) }, "I took this trade"),
@@ -1189,7 +1194,7 @@ function indexTradesSection(d, histAll, eventsAll, sym, sig) {
         h("div", { class: "note" }, note),
         mode === "intraday" && vv && vv.premium ? h("div", { class: "note" }, `Premium: ${vv.premium.note}.`) : null);
     };
-    const ideasBlock = (mode, vv) => vv ? [
+    const ideasBlock = (mode, vv) => !isV4(d) ? (mode === "swing" ? h("p", { class: "empty", style: "margin-top:12px" }, "Ideas appear with the first rule set v4 snapshot (market hours, from 9:15 am).") : null) : vv ? [
       h("div", { class: "section-head", style: "margin:14px 0 6px" }, h("h3", { style: "margin:0;font-size:15px" }, mode === "intraday" ? "Intraday ideas" : "Swing ideas"),
         h("p", null, `${mode === "intraday" ? "Weekly" : "Monthly"} expiry ${dayLabel(vv.expiry)} (${vv.dte}d). Greyed ideas fail a check.`)),
       ideaRows(vv, lots, took)] : null;
@@ -1228,7 +1233,7 @@ function indexTradesSection(d, histAll, eventsAll, sym, sig) {
       h("td", { class: "l" }, (e.signal && e.signal.best) || "–"))))) : null;
 
   const pickSym = (s2) => { state.idx = s2; store("desk-idx", s2); route(); setTimeout(() => { const el = document.getElementById("idx-detail"); if (el) el.scrollIntoView({ behavior: "smooth" }); }, 300); };
-  return h("section", { id: "trades" }, head, rulesNote, indexTop(d.views, lots, took, pickSym),
+  return h("section", { id: "trades" }, head, rulesNote, indexTop(d.views, lots, took, pickSym, isV4(d)),
     h("div", { class: "section-head", id: "idx-detail", style: "margin-top:18px" }, h("h3", { style: "margin:0" }, `${sym}: market condition and all ideas`),
       h("p", null, "Click an index card at the top of the tab to switch")),
     panel,
@@ -2081,17 +2086,17 @@ function viewReadme(app) {
       h("h3", { class: "readme-h" }, "Intraday, NIFTY and SENSEX (weekly chain)"),
       tbl(["Condition", "How it is read", "Idea", "Exit"], [
         ["Range day", "From the 9:30 price: spot stays within ±1× the day's expected move (9:30 price × ATM IV × √(345 min ÷ 375 ÷ 252)), and India VIX is not up more than 1.5× its usual daily change (20-day average)", "Short strangle, entered 9:30–10:30: rich premium (IV ≥ 1.2× 10-day realised, or VIX rank ≥ 60) 2 strikes out each side; normal premium 4 strikes out; very low premium (IV < 0.9× realised, or VIX rank < 25) no trade. Not on event days (RBI policy etc.). Naked, his choice.", "Closed when the day flips (spot leaves the band or VIX passes its spike level), at a loss of 30% of the credit, or at 3:15 pm"],
-        ["Flip", "The first time either test above fails; the day stays a flip day", "A directional trade in the move's direction, within 30 minutes of the flip and before 2 pm: buy the ATM weekly option; when VIX / IV is spiking, futures + a 0.15-delta OTM option instead (buying after a spike means paying the most for premium). Both are shown; the main one is logged.", "Stop 0.5× the day's expected move against the entry, target 1.5× that, square off at 3:15 pm"],
+        ["Flip", "The first time either test above fails; the day stays a flip day", "A directional trade in the move's direction, within 30 minutes of the flip and before 2 pm: buy the ATM weekly option; when VIX / IV is spiking or premium is rich, futures + a 0.15-delta OTM option instead (no naked buying on expensive premium). Both are shown; the main one is logged.", "Stop 0.5× the day's expected move against the entry, target 1.5× that, square off at 3:15 pm"],
       ]),
       list([
         "Backtest: selling only on rich-premium days made +₹43k over 54 days (76% won); a 0.5× band exit cost money (intraday moves mostly come back), the VIX-spike exit added about ₹30k, and a 30%-of-credit stop was the best stop. The strangle beat the iron fly (the wings cost more than they saved). Normal-premium days were about flat with the 4-strike strangle; he chose to trade them. The directional trade after a flip was inconsistent month to month in the backtest: watch it in the Index Track Record.",
       ]),
       h("h3", { class: "readme-h" }, "Swing, all 5 indices (monthly chain, 7+ days to expiry, else next month)"),
       tbl(["Condition", "How it is read", "Idea", "Exit"], [
-        ["Hourly breakout / breakdown", "Base = the last 20 completed hourly candles (about 3 sessions), high–low within 2× the 20-day average daily range, moving sideways (first-to-last close within half the range). The last hourly candle closes beyond the base with a body at least half its range. Counts for 75 minutes after the candle closes; skipped when the target is under 1.2× the risk from the current price.", "Futures + a 0.15-delta OTM option (main: best in the backtest); ATM option buying (alternative). Both logged.", "Stop 0.1% beyond the breakout candle (its middle if the candle is wider than 1 average daily range); target = the base height from the breakout level (option buying also exits when the premium doubles); time exit at 3:15 pm of the 3rd session. One swing trade per index at a time."],
+        ["Hourly breakout / breakdown", "Base = the last 20 completed hourly candles (about 3 sessions), high–low within 2× the 20-day average daily range, moving sideways (first-to-last close within half the range). The last hourly candle closes beyond the base with a body at least half its range. Counts for 75 minutes after the candle closes; skipped when the target is under 1.2× the risk from the current price.", "Futures + a 0.15-delta OTM option (main: best in the backtest). Alternative: ATM option buying, or, when premium is rich (IV ≥ 1.2× 10-day realised or VIX rank ≥ 60) and India VIX is not rising, a credit spread on the other side (sell delta 0.30, buy 0.10). On rich premium there is no naked buying at all (with VIX rising, futures + hedge only). Both logged. Swing trades are always directional: no iron condors or strangles.", "Stop 0.1% beyond the breakout candle (its middle if the candle is wider than 1 average daily range); target = the base height from the breakout level (option buying also exits when the premium doubles); time exit at 3:15 pm of the 3rd session. One swing trade per index at a time."],
       ]),
       list([
-        "Backtest (415 breakouts, 3 years, per lot after costs): futures + 0.15-delta hedge +₹634 a trade (profit factor 1.13), futures alone +₹1,074 (1.20, positive every year), ATM buying +₹73 (1.02), debit spreads lost. 20-candle bases beat 10-candle bases (10 lost after costs). Breakdowns worked better than breakouts. No VIX / IV filter was stable, so swing trades are not filtered by premium.",
+        "Backtest (415 breakouts, 3 years, per lot after costs): futures + 0.15-delta hedge +₹634 a trade (profit factor 1.13), futures alone +₹1,074 (1.20, positive every year), ATM buying +₹73 (1.02), credit spread +₹122 (1.11; on rich premium +₹453, 1.46), debit spreads lost. 20-candle bases beat 10-candle bases (10 lost after costs). Breakdowns worked better than breakouts. No VIX / IV filter was stable, so swing trades are not filtered by premium.",
         "Every idea shows its legs with delta, net debit or credit, position Greeks per lot, maximum profit and loss and breakevens at expiry, and its checks (greyed when one fails). SENSEX futures are synthetic (ATM call and put).",
         "The direction score and the volatility playbook are still shown for reading; v4 does not use them. The intraday trend scale on the F&O Index Screener still uses the old 5-factor OI score.",
         "All numbers are in desk/config.py (V4_*); the Index Track Record is there to test them live.",
