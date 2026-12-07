@@ -495,7 +495,7 @@ function closeDialog(tr, onSaved) {
 
 // ------------------------------------------------------------------ tab 1: stock screener
 /* Two views (6 Nov 2026): Price Action (chart only) and Price+OI (chart + futures OI).
-   The old 50 EMA cross rules still run in the background but are no longer logged (7 Nov 2026). */
+   Rule set v2 only since 7 Dec 2026; the old 50 EMA cross rules were removed the same day. */
 const SCR_TABS = [["pa", "Price Action"], ["po", "Price+OI"]];
 const REJ_LABEL = { strength: "Wick strength", tight: "First touch", length: "Stop room", ema: "Trend strength", margin: "Shakeout depth" };
 const SHK_LABEL = { strength: "Wick strength", margin: "Shakeout depth" };
@@ -546,9 +546,8 @@ async function viewStocks(app) {
     h("div", { class: "parts" }, Object.keys(W).map((k) => part((x.kind === "rejection" && REJ_LABEL[k]) || (x.kind === "shakeout" && SHK_LABEL[k]) || PART_LABEL[k], (x.scoring[k] || 0) / W[k] * 100, `${Math.round(x.scoring[k] || 0)}/${W[k]}`))),
     x.sector ? h("div", { class: "meta" }, `${x.sector} sector is ${x.sector_quadrant || "leading"} on the Sector Strength RRG`) : null,
     warnList(x.warnings),
-    x.v2 ? h("div", { class: "meta", title: "Trial rule set v2 (shadow since 1 Dec 2026): logged in Stock Track Records next to the current rules" },
-      h("b", null, "Trial rules v2: "), x.v2.pass ? h("span", { class: "pos" }, x.v2.market_chop ? "passes (market choppy: logged only)" : "passes")
-        : h("span", { class: "neg" }, `skips: ${x.v2.fails.join(", ")}`)) : null,
+    x.v2 && x.v2.market_chop ? h("div", { class: "meta", title: "Nifty's 10-day efficiency ratio is below 0.30: a choppy market. Shown only; it does not remove the idea" },
+      h("b", null, "Market choppy: "), `Nifty efficiency ${isNum(x.v2.er) ? x.v2.er.toFixed(2) : "–"} (below 0.30)`) : null,
     h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(x) }, "I took this trade"),
       h("button", { class: "btn small", type: "button", onclick: () => watch(x) }, "Move to watchlist"))));
 
@@ -595,8 +594,8 @@ async function viewStocks(app) {
   const notListed = isPO ? (view.rejected || []) : (view.others || []);
 
   const intro = isPO
-    ? "Price Action setups that futures OI confirms: the build-up in the trade's direction must be at least 1.5× the stock's usual hourly OI change in the breakout candle, or in the next candle (then entry moves one candle later). A rising or falling 50 EMA also needs the day's futures build-up. Your trades close only at the stop or by hand; the target is shown. Every idea is logged in Track record."
-    : "Chart only. A solid hourly candle breaks out of a base (7–30 candles, range at most 1.5× the stock's daily range). Rising or flat 50 EMA: 1st or 2nd base. Falling 50 EMA: the first breakout is ignored until price holds above it. Shorts mirror this (no shorts on a rising EMA). Stop at the breakout candle (if it is 2%+ of price) or the base; skipped above 5%. Futures OI is shown but not scored. Your trades close only at the stop or by hand; the target is shown.";
+    ? "Price Action setups that futures OI confirms: the build-up in the trade's direction must be at least 1.5× the stock's usual hourly OI change in the breakout candle, or in the next candle (then entry moves one candle later). A rising or falling 50 EMA also needs the day's futures build-up. Rules v2 apply too (see Price Action). Your trades close only at the stop or by hand; the target is shown. The Top 5 is logged in Stock Track Records."
+    : "Chart only. A solid hourly candle breaks out of a base (7–30 candles, range at most 1.5× the stock's daily range). Rising or flat 50 EMA: 1st or 2nd base. Falling 50 EMA: the first breakout is ignored until price holds above it. Shorts mirror this (no shorts on a rising EMA). Stop at the breakout candle (if it is 2%+ of price) or the base; skipped above 5%. Futures OI is shown but not scored. Rules v2 (since 7 Dec 2026): not listed if the stock is choppy (4+ crosses of the 50 EMA in 3 sessions), against its daily trend, on a flat 50 EMA, has results within 5 sessions, or trades against the market (Nifty vs its 20-day average). Your trades close only at the stop or by hand; the target is shown. The Top 5 is logged in Stock Track Records.";
   const scoreNote = isPO ? "Candle 25 (strength 10, size 8, volume 7) + base 20 + near 50 EMA 10 + breakout margin 10 + signal-hour OI 15 + day OI 10 + sector 10"
     : "Candle 35 (strength 14, size 11, volume 10) + base 27 + near 50 EMA 14 + breakout margin 14 + sector 10";
   render(app,
@@ -622,8 +621,8 @@ async function viewStocks(app) {
             h("span", { class: "muted" }, ` ${list.length} idea${list.length === 1 ? "" : "s"}${fresh !== list.length ? ` (${fresh} new)` : ""}${tops.length ? ` · Top 5: ${tops.join(", ")}` : ""}`)),
           list.length ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, ideaTable(list))) : h("p", { class: "empty" }, "No ideas in this run."));
       })),
-    h("section", null, h("div", { class: "section-head" }, h("h2", null, `${isPO ? "Rejected by futures OI" : "Breakouts that did not qualify"} (${notListed.length})`),
-      h("p", null, isPO ? "Good chart, but OI never confirmed or the day's build-up was against the trade" : "Late base, falling-EMA first breakout, stop too far, already stopped …")),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, `${isPO ? "Rejected by futures OI or rules v2" : "Breakouts that did not qualify"} (${notListed.length})`),
+      h("p", null, isPO ? "Good chart, but OI never confirmed, the day's build-up was against the trade, or rules v2 skip it" : "Rules v2 skips, late base, falling-EMA first breakout, stop too far, already stopped …")),
       notListed.length ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, smallTable(notListed, [
         ["Stock", stockCell], ["Side", (x) => sideTag(x.side)], ["Signal", (x) => x.signal_time.slice(11, 16)], ["Why", (x) => x.reason]]))) : h("p", { class: "empty" }, "None.")),
     d.problems && d.problems.length ? h("p", { class: "note" }, `Data notes: ${d.problems.slice(0, 3).join("; ")}`) : null);
@@ -1796,24 +1795,20 @@ async function loadSignals() {
 }
 
 async function viewRecord(app) {
-  // 7 Nov 2026: the Track record follows the current screener rules only: "pa" Price Action and
-  // "po" Price+OI. Exits: stop, 1:2 target or 5 sessions. A candle that reaches both the stop and
-  // the target is "unclear" and left out of every average. Old 50 EMA cross rows are not shown.
+  // 7 Dec 2026 (his decision): the Track record tests only the Top 5 of Price Action ("pa") and Price+OI ("po"),
+  // rule set v2. Other ideas, rejected setups, base 3 and v1 rows were deleted. Exits: stop, 1:2 target or
+  // 5 sessions. A candle that reaches both the stop and the target is "unclear" and left out of every average.
   const rulesOf = (r) => (r.info && r.info.rules) || "old";
   const rows = await loadSignals();
-  const all = rows.filter((r) => ["pa", "po"].includes(rulesOf(r)));       // the live rules
-  const b3 = rows.filter((r) => rulesOf(r) === "pb3");                       // base 3: logged only (7 Nov 2026)
-  const shown = rows.filter((r) => ["pa", "po", "pb3"].includes(rulesOf(r)));
+  const shown = rows.filter((r) => ["pa", "po"].includes(rulesOf(r)) && r.kind === "idea" && r.top_rank);
   const res = (r) => r.result;
   const net = (r) => +r.net_pct;
   const rr = (r) => +r.r_mult;
   const finished = (r) => res(r) && !["no data", "no valid stop", "unclear"].includes(res(r));
   const info = (r) => r.info || {};
-  const RULE_NAME = { pa: "Price Action", po: "Price+OI", pb3: "Base 3 (log only)" };
-  const pa = all.filter((r) => rulesOf(r) === "pa" && r.kind === "idea");
-  const po = all.filter((r) => rulesOf(r) === "po" && r.kind === "idea");
-  const poRej = all.filter((r) => rulesOf(r) === "po" && r.kind === "rejected");
-  const paRej = all.filter((r) => rulesOf(r) === "pa" && r.kind === "rejected");   // rejections that failed the checks
+  const RULE_NAME = { pa: "Price Action", po: "Price+OI" };
+  const pa = shown.filter((r) => rulesOf(r) === "pa");
+  const po = shown.filter((r) => rulesOf(r) === "po");
 
   const agg = (rows) => {
     const f = rows.filter(finished);
@@ -1850,71 +1845,41 @@ async function viewRecord(app) {
 
   const kindOf = (r) => info(r).kind;
   const isBase = (r) => !["rejection", "shakeout"].includes(kindOf(r));
-  const paSets = [
-    ["All ideas", "Chart only", pa],
-    ["Top 5", "Rank 1–5 in the scan that first listed it", pa.filter((r) => r.top_rank)],
-    ["Base breakouts", "Base 1 or 2, including a flattening EMA", pa.filter(isBase)],
-    ["Shakeout in the base", "Dip below the base, close back inside; entry at the next open", pa.filter((r) => kindOf(r) === "shakeout")],
-    ["Rejection at the 50 EMA", "Wick off a rising (Long) or falling (Short) EMA", pa.filter((r) => kindOf(r) === "rejection")],
-    ["Rejection that failed the checks", "Not shown as ideas; entry right after the rejection candle. Should do worse than the ones that passed", paRej.filter((r) => kindOf(r) !== "shakeout")],
-    ["Shakeout that failed the checks", "Not shown as ideas", paRej.filter((r) => kindOf(r) === "shakeout")],
-  ];
-  const poSets = [
-    ["All ideas", "Chart + futures OI", po],
-    ["Top 5", "Rank 1–5 in the scan that first listed it", po.filter((r) => r.top_rank)],
-    ["Base breakouts", null, po.filter(isBase)],
-    ["Shakeout in the base", null, po.filter((r) => kindOf(r) === "shakeout")],
-    ["Rejection at the 50 EMA", null, po.filter((r) => kindOf(r) === "rejection")],
+  const LIVE_FROM = "2026-12-08";   // v2 on the live lists from 8 Dec 2026; earlier rows = v2 verdicts on the v1 lists
+  const sets = (rows, extra) => [
+    ["Top 5", null, rows],
+    ["Top 5, from 8 Dec 2026", "Live v2 lists (earlier rows: v2-passing ideas of the old lists, re-ranked)", rows.filter((r) => String(r.signal_time) >= LIVE_FROM)],
+    ["Rank #1–2", null, rows.filter((r) => r.top_rank <= 2)],
+    ["Rank #3–5", null, rows.filter((r) => r.top_rank >= 3)],
+    ["Base breakouts", "Base 1 or 2, including a flattening EMA", rows.filter(isBase)],
+    ["Shakeout in the base", null, rows.filter((r) => kindOf(r) === "shakeout")],
+    ["Rejection at the 50 EMA", null, rows.filter((r) => kindOf(r) === "rejection")],
+  ].concat(extra || []);
+  const poExtra = [
     ["OI in the breakout candle", null, po.filter((r) => info(r).confirm === "breakout candle")],
     ["OI in the next candle", "One-candle wait; entry a candle later", po.filter((r) => info(r).confirm === "next candle")],
-    ["Rejected by OI", "Good chart, OI never confirmed or day build-up against", poRej],
   ];
   const detail = (rows) => [
     ["Rising 50 EMA", null, rows.filter((r) => info(r).state === "rising")],
-    ["Flat 50 EMA", null, rows.filter((r) => info(r).state === "flat")],
     ["Falling 50 EMA", null, rows.filter((r) => info(r).state === "falling")],
     ["Base 1", null, rows.filter((r) => info(r).base_no === 1)],
     ["Base 2", null, rows.filter((r) => info(r).base_no === 2)],
-    ["Stop at the breakout candle (2%+ candle)", null, rows.filter((r) => info(r).stop_from === "breakout candle")],
-    ["Stop at the base", null, rows.filter((r) => info(r).stop_from === "base")],
     ["Sector leading", null, rows.filter((r) => info(r).sector)],
     ["No sector boost", null, rows.filter((r) => !info(r).sector)],
+    ["Market calm (Nifty efficiency ≥ 0.30)", null, rows.filter((r) => info(r).v2 && !info(r).v2.market_chop)],
+    ["Market choppy (Nifty efficiency < 0.30)", null, rows.filter((r) => info(r).v2 && info(r).v2.market_chop)],
     ["Longs", null, rows.filter((r) => r.side === "Long")],
     ["Shorts", null, rows.filter((r) => r.side === "Short")],
   ];
-  const paDetail = detail(pa).concat([
-    ["Also qualified on Price+OI", null, pa.filter((r) => info(r).also)],
-    ["Price Action only", null, pa.filter((r) => !info(r).also)]]);
-  const b3Ok = b3.filter((r) => r.kind === "idea"), b3No = b3.filter((r) => r.kind === "rejected");
-  const b3Sets = [
-    ["Base 3: passed all conditions", "Tight base, volume at or above usual, sector boost, within 5% of the 50 EMA", b3Ok],
-    ["Base 3: failed a condition", "Same entry, stop and exits; shows whether the conditions matter", b3No],
-    ["Base 3: all", null, b3],
-    ["Base 3 passed: Longs", null, b3Ok.filter((r) => r.side === "Long")],
-    ["Base 3 passed: Shorts", null, b3Ok.filter((r) => r.side === "Short")],
-    ["Base 1–2 breakouts (live rules)", "For comparison", pa.filter(isBase)],
-  ];
-  // stock rule set v2 (shadow from 1 Dec 2026): a verdict stored on every signal (info.v2); 6-30 Nov was back-filled
-  // and is the data the rules were chosen on, so the live test is the rows from 1 Dec
-  const V2_START = "2026-12-01";
-  const v2 = (r) => info(r).v2 || null;
-  const live = (r) => String(r.signal_time) >= V2_START, past = (r) => !live(r);
-  const v2Sets = (when, label) => [["pa", pa], ["po", po]].flatMap(([k, list]) => {
-    const l = list.filter(when).filter((r) => v2(r));
-    return [[`${RULE_NAME[k]}: current rules (v1)`, label, l],
-      [`${RULE_NAME[k]}: v2 passes`, "Skips choppy, against the daily trend, flat EMA, results soon, against Nifty vs its 20-day average", l.filter((r) => v2(r).pass)],
-      [`${RULE_NAME[k]}: v2 passes, calm market`, "Also Nifty's 10-day efficiency ratio ≥ 0.30 (logged only)", l.filter((r) => v2(r).pass_calm)],
-      [`${RULE_NAME[k]}: v2 skips`, "What v2 leaves out", l.filter((r) => !v2(r).pass)]];
-  });
   const aPA = agg(pa), aPO = agg(po);
   const unclearN = shown.filter((r) => res(r) === "unclear").length;
   const openN = shown.filter((r) => !res(r) && !r.done).length;
   const first = shown.length ? shown[shown.length - 1].signal_time : null;
   const stats = h("div", { class: "stats" },
-    stat("Signals logged", shown.length, `${pa.length} Price Action, ${po.length} Price+OI ideas, ${b3.length} Base 3${first ? ` · since ${dayLabel(first)}` : ""}`),
+    stat("Top 5 ideas logged", shown.length, `${pa.length} Price Action, ${po.length} Price+OI${first ? ` · since ${dayLabel(first)}` : ""}`),
     stat("Still running", openN, "Not finished yet"),
-    stat("Price Action", rFmt(aPA.r), `${aPA.n} finished · win ${isNum(aPA.win) ? Math.round(aPA.win) + "%" : "–"}`, sign(aPA.r)),
-    stat("Price+OI", rFmt(aPO.r), `${aPO.n} finished · win ${isNum(aPO.win) ? Math.round(aPO.win) + "%" : "–"}`, sign(aPO.r)),
+    stat("Price Action", rFmt(aPA.r), `${aPA.n} finished · win ${isNum(aPA.win) ? Math.round(aPA.win) + "%" : "–"} · avg ${pct(aPA.avg)}`, sign(aPA.r)),
+    stat("Price+OI", rFmt(aPO.r), `${aPO.n} finished · win ${isNum(aPO.win) ? Math.round(aPO.win) + "%" : "–"} · avg ${pct(aPO.avg)}`, sign(aPO.r)),
     stat("Unclear", unclearN, "Stop and target in one candle; left out"));
 
   const resTag = (r) => {
@@ -1924,18 +1889,18 @@ async function viewRecord(app) {
       { target: "Target", stop: "Stop", time: "5 sessions", unclear: "Unclear" }[v] || v);
   };
   const recent = h("table", null,
-    h("thead", null, h("tr", null, ["Signal", "Stock", "Side", "Rules", "List", "Score", "Signal hour", "Warnings", "Result", "Net %", "R", "Best R"].map((c, i) =>
-      h("th", { class: i < 5 || i === 8 ? "l" : null }, c)))),
-    h("tbody", null, shown.slice(0, 60).map((r) => {
-      const hr = info(r).hourly, w = info(r).warnings || [];
+    h("thead", null, h("tr", null, ["Signal", "Stock", "Side", "Tab", "Rank", "Setup", "Score", "Warnings", "Result", "Net %", "R", "Best R"].map((c, i) =>
+      h("th", { class: i < 6 || i === 8 ? "l" : null }, c)))),
+    h("tbody", null, shown.slice(0, 80).map((r) => {
+      const w = info(r).warnings || [];
       return h("tr", { style: "cursor:default" },
         h("td", { class: "l" }, when(r.signal_time)),
         h("td", { class: "l name" }, r.symbol, chartLink(r.symbol)),
         h("td", { class: "l" }, sideTag(r.side)),
-        h("td", { class: "l", title: info(r).setup || "" }, RULE_NAME[rulesOf(r)]),
-        h("td", { class: "l" }, r.kind === "rejected" ? h("span", { class: "muted", title: info(r).reason || "" }, rulesOf(r) === "pa" ? "Failed checks" : rulesOf(r) === "pb3" ? "Failed conditions" : "Rejected (OI)") : r.top_rank ? h("span", { class: "flag fno" }, `Top ${r.top_rank}`) : "Idea"),
+        h("td", { class: "l" }, RULE_NAME[rulesOf(r)]),
+        h("td", { class: "l" }, h("span", { class: "flag fno" }, `Top ${r.top_rank}`)),
+        h("td", { class: "l" }, info(r).setup || "–"),
         h("td", null, isNum(+r.score) && r.score != null ? Math.round(r.score) : "–"),
-        h("td", { title: hr ? hourText(hr) : "" }, hr ? `${hr.buildup.replace(" build-up", "")} ${pct(hr.oi_pct, 1)}` : "–"),
         h("td", null, w.length ? h("span", { class: "warn-count", title: w.join("\n") }, w.length) : "–"),
         h("td", { class: "l" }, resTag(r)),
         h("td", { class: finished(r) ? sign(net(r)) : null }, finished(r) ? pct(net(r)) : "–"),
@@ -1944,17 +1909,14 @@ async function viewRecord(app) {
     })));
 
   render(app,
-    pageHead("Stock track records", LIVE ? "Every Price Action and Price+OI signal, logged automatically (index ideas: Index Track Record)" : "Preview: sample data"),
-    h("p", { class: "intro" }, "Each idea is saved the first time a scan lists it, with its setup, score parts and warnings. Price+OI also saves setups that futures OI did not confirm, and Price Action saves rejections and shakeouts that failed their checks. Later scans fill in what happened from the entry candle's open: the trade exits at the stop, at the 1:2 target, or at the close of the 5th session. If one candle reaches both the stop and the target, the order is unknown, so the signal is marked Unclear and left out of the averages. R = result ÷ the risk to the stop (target +2R, stop −1R). Net % is after 0.1% costs. Reached 1R = the trade was at least 1R in profit at some point. Greyed rows have fewer than 20 finished signals: too few to judge. Base 3 (the third base after the EMA cross) is logged here only, for testing; it is not on the screener."),
-    shown.length ? stats : h("p", { class: "empty" }, "No signals logged yet. New signals appear with the next stock scan."),
-    all.length ? groupTable("Trial rules v2 vs current (new data, from 1 Dec 2026)", "The live test: same signals, v2 keeps only those that pass its filters. Compare Avg net % and Avg R once each group has 20+ finished", v2Sets(live, "From 1 Dec")) : null,
-    all.length ? groupTable("Trial rules v2 on 6–30 Nov (the data they were chosen on)", "In-sample: shows what the rules were built on, not proof", v2Sets(past, "6–30 Nov")) : null,
-    all.length ? groupTable("Price Action", "Chart only. Stop, 1:2 target or 5 sessions", paSets) : null,
-    all.length ? groupTable("Price+OI", "Chart + futures OI. Stop, 1:2 target or 5 sessions", poSets) : null,
-    pa.length ? groupTable("Price Action details", "Which kind of setup works", paDetail) : null,
+    pageHead("Stock track records", LIVE ? "Top 5 of Price Action and Price+OI, rule set v2 (index ideas: Index Track Record)" : "Preview: sample data"),
+    h("p", { class: "intro" }, "Since 7 Dec 2026 only the Top 5 of each screener tab is tested, under rule set v2 (no choppy stocks, nothing against its daily trend or the market, no flat 50 EMA, no results within 5 sessions). Each idea is saved the first time a scan puts it in the Top 5, with its rank, setup, score and warnings. Later scans fill in what happened from the entry candle's open: the stop, the 1:2 target, or the close of the 5th session. If one candle reaches both the stop and the target, the order is unknown, so the signal is marked Unclear and left out of the averages. R = result ÷ the risk to the stop (target +2R, stop −1R). Net % is after 0.1% costs. Reached 1R = at least 1R in profit at some point. Greyed rows have fewer than 20 finished signals: too few to judge. Rows before 8 Dec 2026 are the v2-passing ideas of the old lists, re-ranked by score within their scan; v1, other ideas, rejected setups and base 3 were deleted on 7 Dec 2026."),
+    shown.length ? stats : h("p", { class: "empty" }, "No signals logged yet. New Top 5 ideas appear with the next stock scan."),
+    pa.length ? groupTable("Price Action Top 5", "Chart only. Stop, 1:2 target or 5 sessions", sets(pa)) : null,
+    po.length ? groupTable("Price+OI Top 5", "Chart + futures OI. Stop, 1:2 target or 5 sessions", sets(po, poExtra)) : null,
+    pa.length ? groupTable("Price Action details", "Which kind of setup works", detail(pa)) : null,
     po.length ? groupTable("Price+OI details", "Which kind of setup works", detail(po)) : null,
-    b3.length ? groupTable("Base 3 (logged only, not on the screener)", "3rd base after the EMA cross, Price Action score, same entry and exits. Shown live only if these results hold up", b3Sets) : null,
-    shown.length ? h("section", null, h("div", { class: "section-head" }, h("h2", null, "Latest signals"), h("p", null, "Newest first, up to 60")),
+    shown.length ? h("section", null, h("div", { class: "section-head" }, h("h2", null, "Latest Top 5 signals"), h("p", null, "Newest first, up to 80")),
       h("div", { class: "panel" }, h("div", { class: "table-scroll" }, recent))) : null);
 }
 
@@ -1997,10 +1959,10 @@ function viewReadme(app) {
       h("h3", { class: "readme-h" }, "4. Entry, stop, target, exit"),
       list([
         "Entry: the next candle's open (Price+OI with OI in the next candle: one candle later).",
-        "Rejection checks (all must pass, both sides): A. the rejection candle is at least 1.5× the stock's usual candle for that hour; B. its wick is at least 0.5× the average daily range; C. the wick went at least 0.25× the daily range past the EMA (a real shakeout, not a light touch); D. the next candle closes beyond the rejection candle's close (above for a Long) without touching the stop, and entry is at the open of the candle after that. Shakeout in the base (Long on a rising or flat EMA, Short the mirror on a falling or flat EMA): a base that qualifies (base 1 or 2, held on the trade's side of the EMA), then a candle dips below the base low by at least 0.25× the daily range and closes back inside the base and above the EMA, with a lower wick of at least half the candle and at least 0.4× the daily range, close in the upper half. Entry at the next open (no wait), stop below the shakeout wick. At most 2 rejection + shakeout setups in each Top 5. Rejections that fail are not listed but are logged in the Track record (\"Rejection that failed the checks\").",
+        "Rejection checks (all must pass, both sides): A. the rejection candle is at least 1.5× the stock's usual candle for that hour; B. its wick is at least 0.5× the average daily range; C. the wick went at least 0.25× the daily range past the EMA (a real shakeout, not a light touch); D. the next candle closes beyond the rejection candle's close (above for a Long) without touching the stop, and entry is at the open of the candle after that. Shakeout in the base (Long on a rising or flat EMA, Short the mirror on a falling or flat EMA): a base that qualifies (base 1 or 2, held on the trade's side of the EMA), then a candle dips below the base low by at least 0.25× the daily range and closes back inside the base and above the EMA, with a lower wick of at least half the candle and at least 0.4× the daily range, close in the upper half. Entry at the next open (no wait), stop below the shakeout wick. At most 2 rejection + shakeout setups in each Top 5. Rejections that fail are not listed.",
         "Stop: if the breakout candle's range is 2% of price or more, 0.1% beyond its low (high for a Short); otherwise 0.1% beyond the base low (high). Rejections: beyond the rejection candle's wick. A stop more than 5% from entry is skipped.",
         "Target: 1:2, shown only. Your trades close automatically only at the stop; otherwise you close them by hand.",
-        "Track record: stop, 1:2 target or 5 sessions, whichever comes first.",
+        "Track record (Top 5 only): stop, 1:2 target or 5 sessions, whichever comes first.",
       ]),
       h("h3", { class: "readme-h" }, "5. Price+OI: futures OI"),
       list([
@@ -2032,23 +1994,24 @@ function viewReadme(app) {
         ["Market regime", "Long while Sector Strength's regime light is Red, or Short while it is Green."],
         ["Breakout volume", "Breakout candle's volume below the usual for that hour."],
         ["Candle size", "Range below 0.6× (small) or above 2.5× (very big) the usual for that hour."],
-        ["Chop", "3 or more 50 EMA crosses in the 3 sessions before the signal."],
+        ["Chop", "4 or more 50 EMA crosses in the 3 sessions before the signal: not listed (rules v2)."],
       ]),
       h("h3", { class: "readme-h" }, "8. All trade ideas today"),
       list([
         "Every run's ideas are kept for the day, per tab, as Run 1 (about 10:19), Run 2 (11:19) … plus any Run scanner presses. A setup already listed in an earlier run is tagged “also Run N”; “also PA” / “also P+OI” means it qualifies on the other tab too.",
       ]),
-      h("h3", { class: "readme-h" }, "9. Old rules (no longer tracked)"),
+      h("h3", { class: "readme-h" }, "9. Rules v2 (on both lists since 7 Dec 2026)"),
       list([
-        "The earlier 50 EMA cross rules (a solid candle crosses the 50 EMA, the day's futures build-up as the filter, stop at the candle or 10-candle swing, exit on a close back across the EMA) are not shown on the screener and, since 7 Nov 2026, are no longer logged in Track record.",
+        "A setup is listed (and can reach the Top 5) only if it passes all of these: the stock is not choppy (fewer than 4 crosses of the 50 EMA in the 3 sessions before the signal); it is not against its daily trend (Long above / Short below its 20-day average); the 50 EMA is not flat; no quarterly results within 5 sessions; and it is not against the market (no Shorts while Nifty 50 closed above its 20-day average the day before, no Longs while below). Setups that fail are shown at the bottom of the tab with the reason.",
+        "Choppy market: when Nifty's 10-day efficiency ratio (net move ÷ the sum of daily moves) is below 0.30, the card says so. Shown only; it does not remove ideas.",
+        "Why: the Stock Track Records review of 30 Nov 2026 (project doc fno-desk-stock-record-review-2026-11-30). The old v1 lists and the original 50 EMA cross rules were removed on 7 Dec 2026.",
       ])),
 
-    sec("Stock Track Records", "Signal log: Price Action and Price+OI only (since 7 Nov 2026)",
+    sec("Stock Track Records", "Top 5 of Price Action and Price+OI, rule set v2 (since 7 Dec 2026)",
       list([
-        "Every idea from both tabs is saved the first time a scan lists it, with its setup, score parts and warnings; Price+OI also saves setups that OI did not confirm, and Price Action saves rejections and shakeouts that failed their checks.",
-        "Trial rule set v2 (shadow from 1 Dec 2026, after the Stock Track Records review of 30 Nov): every setup gets a v2 verdict, shown as a line on its card and saved with the signal; the lists themselves still follow the current rules. v2 skips a setup that is choppy (3+ crosses of the 50 EMA in ~3 sessions), against its daily trend (price vs its 20-day average), on a flat 50 EMA, with results within 5 sessions, or against the market (no shorts while Nifty 50 closed above its 20-day average the day before, no longs while below). It also notes a choppy market (Nifty's 10-day efficiency ratio under 0.30: net move ÷ the sum of daily moves), logged only. On 6–30 Nov these filters lifted Price Action from −0.25% to about +0.5% a trade, but that is the data they were chosen on; Stock Track Records compares v1 and v2 on new signals from 1 Dec.",
+        "Each tab's Top 5 is saved the first time a scan puts an idea in it, with its rank, setup, score parts and warnings. Ideas outside the Top 5, rejected setups and base 3 are no longer logged; their old records, and the v1 records, were deleted on 7 Dec 2026.",
+        "Rows before 8 Dec 2026 are the v2-passing ideas of the old lists, re-ranked by score within the scan that first listed them.",
         "Later scans fill in the result from the entry candle's open: the stop, the 1:2 target, or the close of the 5th session, whichever comes first. If one candle reaches both the stop and the target, the order is unknown: the signal is marked Unclear and left out of win rate, R and profit factor.",
-        "Base 3 (logged only, 7 Nov 2026): the third base after the EMA cross is not on the screener, but it is saved with the Price Action score and judged here. Passed = tight base (range at most 0.8× the average daily range), breakout volume at or above the usual for that hour, the sector boost on, and the close within 5% of the 50 EMA. Setups that miss a condition are saved too, to see whether the conditions matter. Shown on the screener only if the results hold up.",
         "R = result ÷ risk to the stop (target +2R, stop −1R). Net % is after 0.1% costs. Reached 1R = at least 1R in profit at some point. Groups with fewer than 20 finished signals are greyed out.",
       ])),
 
