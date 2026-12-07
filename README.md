@@ -7,7 +7,7 @@ it on any device behind an email sign-in.
 | Tab | What it shows | Updated |
 |---|---|---|
 | F&O stock screener | Hourly 50 EMA cross + futures OI build-up; Top 5 (candle clarity 60% + OI change 40% + sector boost); other trend switches; "I took this trade" | after each hourly candle (~:20 past, 10:20-15:20, and 15:35) |
-| F&O Index Screener | Index cards, warnings (squeeze, expiry), intraday trend scale, hourly PCR (monthly + weekly) and futures OI for the clicked index; below it the suggested trades for that index (Swing / Intraday, rules v1 / v2) with the Greeks reading and a Greeks-agreement tag on each idea; "I took this trade" (merged with the old Suggested index trades tab on 6 Dec 2026) | every 15 minutes, 09:15-15:30 |
+| F&O Index Screener | Index cards, warnings (squeeze, expiry), intraday trend scale, hourly PCR (monthly + weekly) and futures OI for the clicked index; below it the suggested trades for that index (rule set v3 since 8 Dec 2026: intraday iron fly on weekly NIFTY / SENSEX, debit spread at score ±70, one idea per index a day) with the Greeks reading; "I took this trade" (merged with the old Suggested index trades tab on 6 Dec 2026) | every 15 minutes, 09:15-15:30 |
 | Option chain | NIFTY, SENSEX, BANKNIFTY, FINNIFTY, MIDCPNIFTY by expiry: OI, change in OI, LTP, IV, PCR, max pain, walls | every 15 minutes |
 | My trades | Stock trades (% after costs) and index futures trades (₹); auto-close at stop, target or after 5 sessions | with each job |
 | Track record | Every screener signal logged with its score parts, signal-hour OI and warnings; results by group (Top 5 vs rest, proposed score, OI, sector, trend, regime, volume, chop, stop distance) | with each stock scan |

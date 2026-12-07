@@ -132,8 +132,7 @@ def is_trading_day(d) -> bool:
 
 VOL_REF_FROM = "09:30"            # intraday IV / skew / wall comparisons ignore snapshots before 09:30 (wide opening quotes)
 
-# Volatility playbook (30 Nov 2026, his request: option buying only on a real volatility trigger).
-# UNTESTED STARTING VALUES - he reviews them before this goes live.
+# Volatility playbook (30 Nov 2026): shown in the "What the Greeks favour" box only (7 Dec 2026, rule set v3 does not use it).
 RV_SHORT_DAYS = 5                 # short realised-vol window
 RV_FORECAST = "min"               # "min": IV is compared with the LOWER of 5- and 10-day realised ("10": old rule)
 LV_MIN_TRIGGERS = 2               # option buying and long straddles need at least 2 of the 4 long-volatility triggers:
@@ -147,20 +146,24 @@ LV_EVENT_DAYS = {"swing": 7, "intraday": 0}
 LV_WALL_NEAR_PCT = 0.30           #   d. spot within 0.3% of a gamma wall AND that wall moved vs the earlier reading
 PB_SELL_IVRV_MIN = 1.00           # pinned between the walls: selling only when IV >= realised (forecast) ...
 PB_SELL_VIX_RANK_MIN = 30         # ... or VIX rank above 30; otherwise "no trade"
-PB_WALL_WING_EM = 0.40            # pinned iron condor: short strikes at the gamma walls, wings 0.4 x the expected move further out
 
-# Rule sets (30 Nov 2026, after the Index Track Record review: see project doc fno-desk-index-record-review-2026-11-30).
-# "v1" = the rules live since 23 Nov; "v2" = the reviewed rules. Both are computed every snapshot and both are logged
-# in the Index Track Record (ruleset tag); the site shows SITE_RULESET. Switch to "v2" once a week of shadow results
-# holds up.
-SITE_RULESET = "v1"
-RULESETS = ("v1", "v2")
-V2_EDGE_MODERATE = 40             # v2: a direction needs |score| >= 40 (v1: EDGE_MODERATE 30)
-V2_IDEA_START = "10:00"           # v2: no new ideas before 10:00 (opening calls were right 32% of the time)
-V2_PIN_BLOCKS_DIRECTIONAL = False # v2: debit spreads / futures + protective option stay allowed when pinned (blocking
-                                  # them removed small winners in the backtest)
-V2_INTRADAY_MONTHLY_SELL = False  # v2: no intraday iron condor / short strangle on a monthly chain (they barely move in
-                                  # a day; costs exceed the edge)
+# Index rule set v3 (7 Dec 2026, his decision after the Index Track Record review of 7 Dec; project doc
+# claude/fno-desk-index-record-review-2026-12-07.md). Rule sets v1 / v2 and their records were deleted the same day.
+# Over 23 Nov - 7 Dec option buying lost Rs 2.93 lakh and futures-based ideas Rs 2.67 lakh, the direction score was
+# right about half the time, and only premium selling made money. v3 = two ideas, intraday only:
+#   1. Iron fly on the weekly NIFTY / SENSEX chain: sell the ATM call + put, buy wings V3_FLY_WING_EM x the expected
+#      move to 15:15 away; enter V3_SELL_FROM-V3_SELL_TO; no stop before the wings (loss capped by them), time exit.
+#   2. Debit spread when the direction score is |score| >= V3_DIR_SCORE (all 5 indices).
+# At most one idea per index per day (the first that passes). No swing ideas. Untested starting values (6 sessions of
+# chain replay): judge them in the Index Track Record.
+RULESET = "v3"
+V3_IDEA_FROM = "09:30"            # no ideas before 09:30 (wide opening quotes)
+V3_SELL_SYMBOLS = ("NIFTY", "SENSEX")
+V3_SELL_MAX_DTE = 7               # weekly chain only
+V3_SELL_FROM, V3_SELL_TO = "09:30", "10:30"
+V3_FLY_WING_EM = 2.0              # wings at 2 x the expected move from entry to the 15:15 exit
+V3_DIR_SCORE = 70                 # debit spread needs |direction score| >= 70
+V3_MAX_PER_DAY = 1                # ideas per index per day
 
 # Approximate round-trip charges per lot for the Index Track Record (discount broker), net P&L = gross - charges
 CHG_ORDER = 20.0                  # brokerage per executed order
@@ -169,29 +172,12 @@ CHG_EXCH_OPT, CHG_EXCH_FUT = 0.000353, 0.0000173  # exchange transaction charges
 CHG_STAMP_OPT, CHG_STAMP_FUT = 0.00003, 0.00002   # stamp duty on the buy side
 CHG_GST = 0.18                    # on brokerage + exchange charges
 
-# Strategy legs (target |delta|) and exits. All P&L rules are per unit of the structure.
-ST_BUY_DELTA = 0.55               # option buying: slightly in the money
+# Strategy legs (target |delta|) and exits (rule set v3). All P&L rules are per unit of the structure.
+ST_BUY_DELTA = 0.55               # debit spread: bought leg slightly in the money
 ST_DEBIT_SHORT_DELTA = 0.25       # debit spread: sell this delta
-ST_CREDIT_SHORT_DELTA = 0.30      # credit spread short leg
-ST_CREDIT_WING_DELTA = 0.12       # credit spread hedge leg
-ST_CONDOR_SHORT_DELTA = 0.20
-ST_CONDOR_WING_DELTA = 0.07
-ST_STRANGLE_DELTA = 0.25          # delta-hedged short strangle (with wings)
-ST_STRANGLE_WING_DELTA = 0.05
-ST_HEDGE_PUT_DELTA = 0.30         # futures + protective option
-ST_COVER_DELTA = 0.30             # futures + covered option
-ST_STOP_EM = {"swing": 0.6, "intraday": 0.5}    # futures stop = this x the expected move
+ST_STOP_EM = {"swing": 0.6, "intraday": 0.5}    # move used to place the debit spread's target check (x expected move)
 ST_TARGET_R = 1.5                 # target = 1.5 x the risk to the stop
-ST_BUY_STOP = {"swing": 0.30, "intraday": 0.25}  # option buying: stop at this share of the premium lost
 ST_DEBIT_STOP = 0.40              # debit spread: stop at 40% of the debit lost
-ST_CREDIT_TP = 0.50               # credit structures: take profit at 50% of the credit
-ST_CREDIT_SL = 1.00               # ... stop when the loss equals 1 x the credit (cost to close = 2x)
-ST_STRADDLE_TP, ST_STRADDLE_SL = 0.25, 0.20     # long straddle: +25% / -20% of the debit (hedge P&L included)
-ST_MIN_CREDIT_WIDTH = 0.20        # credit at least 20% of the width
-ST_HEDGE_CARRY_MAX = 0.15         # protective option: its time decay over the hold (1 day intraday, 7 days swing)
-                                  # at most 15% of the expected move (23 Nov 2026; was the full premium <= 35% of
-                                  # a 1-session move, which failed every monthly-expiry hedge intraday)
-ST_SWING_MIN_DTE = 7              # swing ideas need 7+ calendar days to expiry
 DH_BAND = 0.25                    # delta-hedged ideas: hedge when |net delta| > 0.25 per lot of the structure
 INDEX_IDEA_SESSIONS = 5           # swing ideas: time exit after 5 sessions (or the day before expiry)
 
