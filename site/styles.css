@@ -33,6 +33,7 @@
   --down: #d03b3b;    /* diverging: declines */
   --pos-text: #0b6b3a;
   --neg-text: #b42323;
+  --warn-text: #8a6100;
   --chip-ink: #0b0b0b;
 }
 
@@ -64,6 +65,7 @@
     --down: #e06060;
     --pos-text: #3ccf8e;
     --neg-text: #ff8a80;
+    --warn-text: #f2c14e;
   }
 }
 :root[data-theme="dark"] {
@@ -93,6 +95,7 @@
   --down: #e06060;
   --pos-text: #3ccf8e;
   --neg-text: #ff8a80;
+  --warn-text: #f2c14e;
 }
 
 * { box-sizing: border-box; }
@@ -444,3 +447,8 @@ details.run > .panel { margin-top: 4px; }
 .mode-box.swing { color: var(--s1); border-color: var(--s1); background: var(--q-improving-wash); }
 .mode-box.intraday { color: var(--s2); border-color: var(--s2); background: rgba(235, 104, 52, 0.08); }
 .idea .lv small { display: block; font-size: 11.5px; color: var(--muted); font-weight: 400; }
+/* main trade of an index Top 5 card: big, bold, coloured by trade type (his request, 7 Dec 2026) */
+.idea .trade-name { font-size: 17px; font-weight: 700; line-height: 1.3; }
+.idea .trade-name.long { color: var(--pos-text); }
+.idea .trade-name.short { color: var(--neg-text); }
+.idea .trade-name.neutral { color: var(--warn-text); }

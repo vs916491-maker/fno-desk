@@ -1127,7 +1127,8 @@ function indexTop(views, lots, took, pickSym) {
         h("small", null, `${mode === "swing" ? "monthly" : "weekly"} ${dayLabel(v.expiry)} (${v.dte}d)`)),
       h("div", { class: "btn-row" }, side ? sideTag(side) : h("span", { class: "side none" }, h("i"), "Neutral (range)"),
         h("span", { class: "meta" }, sub)),
-      h("div", { class: "btn-row" }, lot ? h("span", { class: "flag fno" }, `lot ${lot}`) : null, h("span", { class: "flag" }, main.name)),
+      h("div", { class: `trade-name ${side === "LONG" ? "long" : side === "SHORT" ? "short" : "neutral"}` }, main.name),
+      lot ? h("div", { class: "btn-row" }, h("span", { class: "flag fno" }, `lot ${lot}`)) : null,
       lv,
       h("div", { class: "meta" }, legsTxt(main)),
       mode === "swing" ? h("div", { class: "meta" }, `Base ${fmt0(st.base_low)}–${fmt0(st.base_high)} (height ${fmt0(st.base_height)}${isNum(st.base_adr) ? `, ${st.base_adr}× the daily range` : ""}); reward ${fmt0(rew)} vs risk ${fmt0(risk)} from here (${risk ? (rew / risk).toFixed(1) : "–"}×).`)
