@@ -248,12 +248,11 @@ WARN_VOL_RATIO = 1.0              # below the usual volume for that hour
 WARN_SMALL_CANDLE = 0.6           # signal candle's range below 0.6x the usual for that hour: small candle
 WARN_BIG_CANDLE = 2.5             # above 2.5x: very big candle (entry far from the 50 EMA, wide stop)
 CHOP_BARS = 21                    # about 3 sessions of hourly candles before the signal
-WARN_CHOP_CROSSES = 3             # this many 50 EMA crosses before the signal: choppy
+WARN_CHOP_CROSSES = 4             # this many 50 EMA crosses before the signal: choppy (4 since 30 Nov 2026, his call; restored 7 Dec 2026)
 
 # Stock rule set v2 (30 Nov 2026, after the Stock Track Records review: project doc
-# fno-desk-stock-record-review-2026-11-30). SHADOW: every logged signal carries info.v2 (pass / fails); the screener
-# still lists the v1 ideas and shows the v2 verdict as a line on each card. Switch once a week or two of new results
-# holds up. v2 skips: choppy (WARN_CHOP_CROSSES), against the daily trend (DAILY_SMA), flat 50 EMA, results within
+# fno-desk-stock-record-review-2026-11-30). LIVE on both screener lists since 7 Dec 2026 (his decision): a setup
+# that fails v2 is not listed and cannot reach the Top 5; only the Top 5 is logged in Stock Track Records. v2 skips: choppy (WARN_CHOP_CROSSES), against the daily trend (DAILY_SMA), flat 50 EMA, results within
 # WARN_RESULTS_SESSIONS, and trades against the market (Nifty 50 vs its S2_MARKET_SMA-day average at the previous
 # close: no shorts above it, no longs below it).
 S2_MARKET_SMA = 20
