@@ -2067,7 +2067,7 @@ function viewReadme(app) {
 
     sec("Index Track Record", "Rule set v4",
       list([
-        "Logged: intraday NIFTY / SENSEX at most one short strangle and one directional trade per index a day (the main structure); swing one breakout at a time per index, with both structures (futures + hedge and ATM buying) so they can be compared.",
+        "Logged: only the Top 5 cards of each snapshot (his rule, 8 Dec 2026), each with its main idea and the alternative shown in the card, so the two can be compared. Limits: intraday NIFTY / SENSEX at most one short strangle and one directional card per index a day; swing one breakout at a time per index.",
         "Filled at the next 15-minute snapshot's prices (no look-ahead, last traded prices: real fills are a little worse), marked every 15 minutes from the chain, and closed by its own rules: stop / target (on spot for directional and swing trades; option buying on a swing also when the premium doubles), \"regime\" for a short strangle when the day stops being a range day, the time exit, or expiry.",
         "P&L is per 1 lot. \"After costs\" takes off approximate round-trip charges (brokerage ₹20 an order, STT, exchange charges, stamp duty, GST; desk/costs.py, CHG_* in desk/config.py). R = P&L ÷ risk to the stop. Exits are only checked every 15 minutes, so they can be worse than the level. An idea whose legs have no price at the fill is void.",
         "Older records: v1 / v2 (23 Nov–7 Dec 2026: 395 finished ideas, −₹5.73 lakh after costs; 459 rows in all) were deleted on 7 Dec 2026; the review doc keeps the summary.",
