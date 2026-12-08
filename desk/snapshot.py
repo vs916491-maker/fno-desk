@@ -372,7 +372,7 @@ def main() -> int:
     spots = {sym: float(c["spot"]) for (sym, kind), c in chains.items() if kind in ("monthly", "weekly", "nearest")}
     rec = {}
     try:
-        rec = idx_record.update_ideas(db, mk, spots, t, vix_last)
+        rec = idx_record.update_ideas(db, mk, spots, t, vix_last, hourly)
         rec["logged"] = idx_record.log_ideas(db, [v for m in views.values() for v in m.values()], lots, ts, day_s)
     except Exception as exc:  # noqa: BLE001
         problems.append(f"index track record (run supabase/013_index_greeks.sql once): {type(exc).__name__}: {exc}"[:240])

@@ -20,8 +20,9 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 import numpy as np
+import pandas as pd
 
-from . import config, costs
+from . import config, costs, regime
 
 
 def _sign(l) -> int:
@@ -190,8 +191,8 @@ def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
     return len(rows)
 
 
-def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None = None) -> dict:
-    """Fill pending ideas, mark open ones, close by their rules. Returns counts."""
+def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None = None, hourly: dict | None = None) -> dict:
+    """Fill pending ideas, mark open ones, close by their rules (swing: trailing stop, see trail_stop). Returns counts."""
     out = {"filled": 0, "void": 0, "closed": 0, "open": 0}
     rows = db.select("index_ideas", {"status": "in.(pending,open)"})
     ts = now.strftime("%Y-%m-%dT%H:%M:00")
@@ -237,7 +238,7 @@ def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None =
         if rules.get("spot_stop") and sp:
             up = rules["spot_target"] > rules["spot_stop"]
             if (up and sp <= rules["spot_stop"]) or (not up and sp >= rules["spot_stop"]):
-                reason = "stop"
+                reason = "trail" if rules.get("trail") else "stop"
             elif (up and sp >= rules["spot_target"]) or (not up and sp <= rules["spot_target"]):
                 reason = "target"
             elif rules.get("pnl_target") and rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
@@ -257,6 +258,9 @@ def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None =
             reason = "time"
         if not reason and exp0 and now.date() >= date.fromisoformat(exp0[:10]) and hm >= "15:15":
             reason = "expiry"
+        if not reason and r["mode"] == "swing" and rules.get("spot_stop") and sp:
+            if trail_stop(r, rules, sp, (hourly or {}).get(sym), now):
+                vals["rules"] = rules
         if reason:
             risk = abs(float(rules.get("stop_pnl") or 0)) or None
             chg = costs.idea_charges(legs, vals.get("hedges", hedges), lot, hedge_px)
@@ -268,6 +272,36 @@ def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None =
             out["open"] += 1
         db.update("index_ideas", {"id": f"eq.{r['id']}"}, vals)
     return out
+
+
+def trail_stop(r: dict, rules: dict, sp: float, candles, now: datetime) -> bool:
+    """Swing profit protection (his choice, 8 Dec 2026; backtest PF 1.34 -> 1.44): once spot has gone V4_TRAIL_AT_R x
+    the original risk in the trade's favour (best of the 15-min spots and the completed hourly candles since entry),
+    the spot stop trails behind the last completed hourly candle's low (high for a short). Only ever tightens; the
+    new stop applies from the next snapshot. Returns True when rules changed."""
+    entry = r.get("entry_spot")
+    if not entry or not r.get("entry_ts"):
+        return False
+    rules.setdefault("stop0", rules["spot_stop"])
+    side = 1 if rules["spot_target"] > rules["spot_stop"] else -1
+    risk = (float(entry) - float(rules["stop0"])) * side
+    if risk <= 0:
+        return False
+    best = max(float(rules.get("best_spot") or entry) * side, sp * side)
+    done = regime.completed_hourly(candles, now) if candles is not None else None
+    after = done[done.index >= pd.Timestamp(str(r["entry_ts"])[:16])] if done is not None and not done.empty else None
+    if after is not None and not after.empty:
+        best = max(best, float(after.high.max() if side > 0 else -after.low.min()))
+    changed = rules.get("best_spot") != round(best * side, 2)
+    rules["best_spot"] = round(best * side, 2)
+    if best - float(entry) * side < config.V4_TRAIL_AT_R * risk or after is None or after.empty:
+        return changed
+    last = after.iloc[-1]
+    new = float(last.low if side > 0 else last.high)
+    if (new - float(rules["spot_stop"])) * side > 0:
+        rules["spot_stop"], rules["trail"] = round(new, 2), True
+        return True
+    return changed
 
 
 # ====================================================================== my index trades
