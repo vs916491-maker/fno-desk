@@ -232,3 +232,18 @@ def strike_for_delta(g: pd.DataFrame, kind: str, target: float) -> pd.Series | N
     if c.empty:
         return None
     return c.loc[(c[col].abs() - target).abs().idxmin()]
+
+
+def liquid_strike_for_delta(g: pd.DataFrame, kind: str, target: float, lo: float, hi: float,
+                            oi_frac: float) -> pd.Series | None:
+    """His rule (8 Dec 2026): among strikes with a live price and |delta| in lo..hi, keep those whose OI is at least
+    oi_frac x the highest OI in that band, then take the one nearest `target`. Falls back to strike_for_delta when the
+    band has no priced strike (the leg then carries no OI check)."""
+    col, px, oi = (f"{kind.lower()}_{x}" for x in ("delta", "ltp", "oi"))
+    c = g[(g[px] > 0) & np.isfinite(g[col])]
+    c = c[(c[col].abs() >= lo - 1e-9) & (c[col].abs() <= hi + 1e-9)]
+    if c.empty:
+        return strike_for_delta(g, kind, target)
+    top = float(c[oi].max())
+    good = c[c[oi] >= oi_frac * top] if top > 0 else c
+    return good.loc[(good[col].abs() - target).abs().idxmin()]

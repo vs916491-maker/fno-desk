@@ -177,7 +177,12 @@ V4_DIR_FRESH_MIN = 30             # ... and only within 30 minutes of the flip
 V4_DIR_STOP_EM = 0.5              # its stop: 0.5 x the day's expected move against the entry; target 1.5 x that
 V4_CS_SHORT_DELTA, V4_CS_WING_DELTA = 0.30, 0.10   # swing credit spread (rich premium, VIX not rising): backtest
 V4_CS_TAKE = 0.50                 # rich premium PF 1.46 (+Rs 453 a trade); take 50% of the credit
-V4_HEDGE_DELTA = 0.15             # OTM option bought against futures (0.10-0.15 kept most of the edge; 0.30 cost 75%)
+V4_HEDGE_DELTA = 0.20             # OTM option bought against futures: the strike nearest 0.20 delta ...
+V4_HEDGE_DMAX = 0.50              # ... within 0.20-0.50 delta, among strikes with good OI (his rule, 8 Dec 2026: the
+                                  # 0.15-delta strikes had OI of 22-685 next to round strikes with 4k-25k). Backtest per
+                                  # lot: 0.15 +Rs 634 PF 1.13, 0.20 +505 / 1.11, 0.30 +254 / 1.06, 0.40 -5 / 1.00
+V4_OI_MIN_FRAC = 0.25             # good OI = at least 25% of the highest OI in the strike's delta band (every option leg)
+V4_LEG_BAND = 0.05                # other option legs (credit spread short / wing): band = target delta +/- 0.05
 V4_BASE_N = 20                    # swing: base = the last 20 completed hourly candles (10 lost money after costs)
 V4_BASE_RANGE_ADR = 2.0           # base high - low <= 2 x the 20-day average daily range
 V4_BASE_DRIFT = 0.5               # sideways: first-to-last close of the base moves <= 50% of its range
