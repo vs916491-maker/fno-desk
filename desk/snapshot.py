@@ -146,6 +146,7 @@ def main() -> int:
         problems.append(f"index quotes: {exc}"[:200])
     sensex_q = yahoo_quote("^BSESN")
     hourly: dict = {}                                      # rule set v4: hourly candles for the swing base breakouts
+    m15: dict = {}
     for sym, meta in config.INDICES.items():
         if meta.get("yahoo"):
             try:
@@ -154,6 +155,11 @@ def main() -> int:
                     problems.append(f"{sym} hourly candles: none from Yahoo")
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"{sym} hourly candles: {exc}"[:160])
+            if "10:15" <= t.strftime("%H:%M") <= "14:45":       # 09:15-candle breakouts are confirmed on 15-min candles
+                try:
+                    m15[sym] = yahoo_chart(meta["yahoo"], "15m", "5d")
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"{sym} 15-min candles: {exc}"[:160])
 
     # ------------------------------------------------------------ store raw
     for table, rows in (("chain_snap", chain_store), ("fut_snap", fut_rows), ("pcr_hist", pcr_rows)):
@@ -168,6 +174,23 @@ def main() -> int:
     since = str(today - timedelta(days=config.HISTORY_DAYS + 5))
     futs_all = frame(db.select("fut_snap", {"ts": f"gte.{since}", "order": "ts"}))
     pcr_all = frame(db.select("pcr_hist", {"ts": f"gte.{since}", "order": "ts"}))
+
+    def fo_today(sym: str, exp: str) -> dict:
+        """Monthly futures OI / price and monthly PCR: the day's first reading and the latest (for 09:15 breakouts)."""
+        out: dict = {}
+        if not futs_all.empty:
+            f = futs_all[(futs_all.symbol == sym) & (futs_all.expiry.astype(str) == exp) &
+                         (pd.to_datetime(futs_all.ts).dt.date == today)]
+            fo_, fp = f[f.oi.fillna(0) > 0], f[f.ltp.fillna(0) > 0]
+            if len(fo_) >= 2 and len(fp) >= 2:
+                out.update(oi_open=float(fo_.oi.iloc[0]), oi_now=float(fo_.oi.iloc[-1]),
+                           px_open=float(fp.ltp.iloc[0]), px_now=float(fp.ltp.iloc[-1]))
+        if not pcr_all.empty:
+            p = pcr_all[(pcr_all.symbol == sym) & (pcr_all.kind == "monthly") & (pd.to_datetime(pcr_all.ts).dt.date == today)]
+            p = p[p.pcr.notna()]
+            if len(p) >= 2:
+                out.update(pcr_open=float(p.pcr.iloc[0]), pcr_now=float(p.pcr.iloc[-1]))
+        return out
 
     def today_snaps(sym: str, exp: date) -> pd.DataFrame:
         rows = db.select("chain_snap", {"symbol": f"eq.{sym}", "expiry": f"eq.{exp}", "ts": f"gte.{day_s}",
@@ -284,7 +307,8 @@ def main() -> int:
                 lvl, why = regime.premium_level(vol.get("atm_iv"), vol.get("rv10"), vol.get("vix_rank"))
                 v["premium"] = {"level": lvl, "note": why}
                 if mode == "swing":
-                    v["swing_setup"] = regime.swing_setup(hourly.get(sym), t, float(c["spot"]))
+                    v["swing_setup"] = regime.swing_setup(hourly.get(sym), t, float(c["spot"]), m15.get(sym),
+                                                          fo_today(sym, str(mon["expiry"]) if mon else str(c["expiry"])))
                 elif sym in config.V4_SELL_SYMBOLS:
                     iv_ref = None
                     if hist is not None and not hist.empty:
