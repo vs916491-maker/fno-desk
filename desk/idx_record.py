@@ -109,11 +109,38 @@ def _value(sym, legs, hedges, mk: Marker, hedge_px: float | None):
     return pnl, delta, hedge_px
 
 
+V4_STRATS = {"strangle", "long_option", "fut_hedge", "credit_spread"}
+TOP_GROUP = {"swing": 1, "rich": 2, "normal": 3, "directional": 4}
+
+
+def top5(views: list[dict]) -> list[dict]:
+    """The Top 5 index cards, same ranking as indexTop() in site/app.js: swing breakout > rich-premium strangle >
+    normal-premium strangle > directional after a flip; ties by reward/risk (swing), the freshest flip (directional).
+    Each card: view, main idea, alternative idea (or None), rank."""
+    cards = []
+    for v in views:
+        ok = [i for i in (v.get("ideas") or []) if i["ok"] and i["strategy"] in V4_STRATS]
+        st, rg = v.get("swing_setup") or {}, v.get("regime") or {}
+        if not ok or (v["mode"] == "swing" and not st.get("side")) or (v["mode"] == "intraday" and not v.get("regime")):
+            continue
+        main = next((i for i in ok if i.get("role") == "main"), ok[0])
+        alt = next((i for i in ok if i is not main), None)
+        lvl = (v.get("premium") or {}).get("level")
+        kind = "swing" if v["mode"] == "swing" else ("rich" if lvl == "rich" else "normal") if main["strategy"] == "strangle" else "directional"
+        tie = ((st.get("reward") or 0) / st["risk"] if st.get("risk") else 0) if kind == "swing" \
+            else -(rg.get("flip_age") or 0) if kind == "directional" else (1 if lvl == "rich" else 0)
+        cards.append({"view": v, "main": main, "alt": alt, "grp": TOP_GROUP[kind], "tie": tie})
+    cards.sort(key=lambda c: (c["grp"], -c["tie"]))
+    for k, c in enumerate(cards[:5]):
+        c["rank"] = k + 1
+    return cards[:5]
+
+
 def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
-    """Insert ideas that pass their checks (status pending, filled at the next snapshot). Rule set v4 (7 Dec 2026):
-    intraday NIFTY / SENSEX: at most one short strangle and one directional trade (its main structure) per index a day;
-    swing: one breakout at a time per index (both structures logged: futures + hedge and ATM buying), not again while
-    one is open. Keys end in |v4."""
+    """Insert the Top 5 cards of this snapshot (main idea + the card's alternative; his rule, 8 Dec 2026), status
+    pending, filled at the next snapshot. Rule set v4: intraday NIFTY / SENSEX at most one short strangle and one
+    directional card per index a day; swing one breakout at a time per index, not again while one is open. Keys end
+    in |v4; info.top_rank = the card's rank, info.role = main / alternative."""
     rs = config.RULESET
     try:
         today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{rs}", "select": "mode,symbol,strategy,info"})
@@ -123,20 +150,20 @@ def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
     done = {(r["mode"], r["symbol"], ((r.get("info") or {}).get("kind") or "")) for r in today}
     busy_swing = {r["symbol"] for r in live if r["mode"] == "swing"}
     rows = []
-    for v in views:
-        ok = [i for i in (v.get("ideas") or []) if i["ok"]]
-        if not ok:
-            continue
+    # his rule (8 Dec 2026): only the Top 5 cards of this snapshot are tested, each with its main idea and the
+    # alternative shown inside the card
+    for c in top5(views):
+        v = c["view"]
+        picks = [c["main"]] + ([c["alt"]] if c["alt"] else [])
         if v["mode"] == "swing":
             if v["symbol"] in busy_swing:
                 continue
-            picks, kind = ok, "swing"
+            kind = "swing"
             busy_swing.add(v["symbol"])
         else:
-            kind = "short" if ok[0]["strategy"] == "strangle" else "directional"
+            kind = "short" if c["main"]["strategy"] == "strangle" else "directional"
             if (v["mode"], v["symbol"], kind) in done:
                 continue
-            picks = [ok[0]]                   # the main structure only
             done.add((v["mode"], v["symbol"], kind))
         st = v.get("swing_setup") or {}
         for i in picks:
@@ -148,7 +175,7 @@ def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
                 "legs": [{k2: l[k2] for k2 in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k2) is not None}
                          for l in i["legs"]],
                 "rules": {**i["rules"], "time_exit": time_exit(v["mode"], date.fromisoformat(day_s), date.fromisoformat(v["expiry"]))},
-                "info": {"ruleset": rs, "kind": kind, "role": i.get("role") or "main",
+                "info": {"ruleset": rs, "kind": kind, "role": "main" if i is c["main"] else "alternative", "top_rank": c["rank"],
                          "regime": (v.get("regime") or {}).get("state"), "premium": (v.get("premium") or {}).get("level"),
                          "flip_reason": (v.get("regime") or {}).get("flip_reason"),
                          "setup": {k: st.get(k) for k in ("candle_ts", "base_high", "base_low", "base_height", "stop", "target")} if st.get("side") else None,
