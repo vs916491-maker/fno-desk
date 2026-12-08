@@ -177,7 +177,7 @@ def main() -> int:
 
     def fo_today(sym: str, exp: str) -> dict:
         """Monthly futures OI / price and monthly PCR: the day's first reading and the latest (for 09:15 breakouts)."""
-        out: dict = {}
+        out: dict = {"exempt": True} if sym in config.V4_915_FO_EXEMPT else {}
         if not futs_all.empty:
             f = futs_all[(futs_all.symbol == sym) & (futs_all.expiry.astype(str) == exp) &
                          (pd.to_datetime(futs_all.ts).dt.date == today)]
