@@ -1,0 +1,40 @@
+name: AI review (Gemini, Friday)
+
+# Friday about 4:15 pm IST: Gemini reviews the index (v4 + AI) and stock (v2) track records and suggests rule
+# improvements (shown on the AI View tab; nothing changes on its own). Started by Supabase pg_cron
+# (supabase/014_ai_review_schedule.sql); the GitHub schedule is a backup and the job skips if this week's review exists.
+on:
+  schedule:
+    - cron: "5 11 * * 5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run now (any day)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Ask Gemini for the weekly review
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: python -m desk.ai_review
