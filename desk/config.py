@@ -183,6 +183,8 @@ V4_HEDGE_DMAX = 0.50              # ... within 0.20-0.50 delta, among strikes wi
                                   # lot: 0.15 +Rs 634 PF 1.13, 0.20 +505 / 1.11, 0.30 +254 / 1.06, 0.40 -5 / 1.00
 V4_OI_MIN_FRAC = 0.25             # good OI = at least 25% of the highest OI in the strike's delta band (every option leg)
 V4_LEG_BAND = 0.05                # other option legs (credit spread short / wing): band = target delta +/- 0.05
+V4_TRAIL_AT_R = 1.0              # swing profit protection (his choice, 8 Dec 2026): from +1R on spot, trail the stop behind
+                                  # the last completed hourly candle (backtest PF 1.34 -> 1.44, wins 42% -> 53%)
 V4_BASE_N = 20                    # swing: base = the last 20 completed hourly candles (10 lost money after costs)
 V4_BASE_RANGE_ADR = 2.0           # base high - low <= 2 x the 20-day average daily range
 V4_BASE_DRIFT = 0.5               # sideways: first-to-last close of the base moves <= 50% of its range
