@@ -1,5 +1,5 @@
 /* F&O Desk - static site on GitHub Pages, data in Supabase.
-   Tabs (hash routes): #/stocks  #/index (F&O Index Screener; #/swing redirects here)  #/chain  #/watch  #/trades (stock)  #/itrades (index)  #/record (stock)  #/irecord (index)  #/readme
+   Tabs (hash routes): #/stocks  #/index (F&O Index Screener; #/swing redirects here)  #/chain  #/watch  #/trades (stock)  #/itrades (index)  #/record (stock)  #/irecord (index)  #/ai (AI View, Gemini)  #/readme
    Without Supabase settings in config.js it runs in preview mode on ./sample. */
 "use strict";
 
@@ -1040,7 +1040,7 @@ const GAMMA_WORD = { range: "Range (pinning)", breakout_up: "Breakout up", break
 const STRAT_NAME = { long_option: "Option buying", debit_spread: "Debit spread", credit_spread: "Credit spread",
   fut_protect: "Futures + protective option", fut_cover: "Futures + covered option", fut_collar: "Futures collar", iron_condor: "Iron condor",
   strangle_dh: "Short strangle, delta-hedged", straddle_dh: "Long straddle, delta-hedged", iron_fly: "Iron fly",
-  strangle: "Short strangle", fut_hedge: "Futures + OTM hedge" };
+  strangle: "Short strangle", fut_hedge: "Futures + OTM hedge", short_strangle: "Short strangle", futures_hedge: "Futures + OTM hedge" };
 
 function edgeFactorTable(factors) {
   return h("table", { class: "factors" },
@@ -2102,12 +2102,133 @@ function viewReadme(app) {
         "Older single-leg index futures trades are listed at the bottom and still close at their stop, target or after 5 sessions. Same lock rule as stock trades.",
       ])),
 
+    sec("AI View (Google Gemini, free tier; 8 Dec 2026)", null,
+      list([
+        "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), the desk sends Gemini what it already has for the 5 indices: the v4 reading (market condition, premium, gamma walls, swing base, factors, the v4 ideas and their failed checks), the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, your index trades and the track records (v4 and the AI's own). If Gemini is busy, the :45 snapshot tries again.",
+        "Gemini gives a view per index (Bullish / Bearish / Range / Stand aside, agree or disagree with v4) and at most 3 ideas: short strangle or iron condor (intraday NIFTY / SENSEX only), option buying, debit or credit spread, futures + OTM hedge.",
+        "The desk checks each idea before it is tradable: strikes in the chain with a price, the structure matches its name, stop and target on the right sides of spot with reward ≥ 1.2× risk, and your rules (intraday only NIFTY / SENSEX until 2 pm, no strangles or condors on swing, no naked option buying on rich premium). Ideas that fail are shown with the reason.",
+        "Passing ideas go to the AI track record (at most one open idea per index and mode, 2 intraday a day per index): filled at the next 15-minute snapshot and closed by their own rules like v4 (short premium: 30% of credit, exit band, India VIX level, 3:15 pm; directional: spot stop / target, swing trailing stop from +1R, 3rd session; option buying also when the premium doubles; credit spread at 50% of the credit). The AI never changes the v4 rules or ideas.",
+        "Sentences that quote numbers not in the desk's data are dropped. On the free tier Google may use what is sent (market data and your index trades) to improve its products.",
+      ])),
+
     sec("Timing", null,
       list([
         "Stock screener: about 4 minutes after each hourly candle closes (10:19 … 15:19, and 15:34), plus the Run scanner button.",
         "Index analysis, option chain, suggested index trades (with Greeks), Index Track Record and My Index Trades: every 15 minutes, 9:15–15:30.",
         "Sector boost, regime light and results dates come from the Sector Strength site's evening update.",
+        "AI View: hourly after the ~:30 index snapshot, 9:30 am – 2:30 pm.",
       ])));
+}
+
+// ------------------------------------------------------------------ tab: AI View (Gemini, 8 Dec 2026)
+/* Hourly (after the ~:30 index snapshot, 9:30-14:30) Gemini reads the index desk's data (v4 reading, chain with
+   Greeks, Greeks trend, candles, his index trades, track records) and gives a view per index plus up to 3 ideas.
+   Python checks every idea (desk/ai_view.py); ideas that pass are logged in index_ideas (|ai) and closed by their
+   own rules like v4, so the AI has its own track record here. Doc ai_view. */
+const AI_MOOD = { Bullish: "long", Bearish: "short", Range: "none", Volatile: "none", Unclear: "none", "Stand aside": "none" };
+async function viewAi(app) {
+  const [d, rows0] = await Promise.all([doc("ai_view"), loadIdxIdeas().catch(() => [])]);
+  const sig = await doc("swing_signals").catch(() => null);
+  const lots = (sig || {}).lot_sizes || {};
+  const ai = rows0.filter((r) => (r.info || {}).ruleset === "ai");
+  const first = ai.length ? ai.map((r) => String(r.day)).sort()[0] : null;
+  const v4 = first ? rows0.filter((r) => (r.info || {}).ruleset === "v4" && String(r.day) >= first) : [];
+  const agg = (list) => {
+    const done = list.filter((r) => r.status === "closed" && r.pnl_inr !== null && isNum(+r.pnl_inr));
+    const after = done.map((r) => (isNum(+((r.info || {}).net_inr)) ? +r.info.net_inr : +r.pnl_inr));
+    const win = after.filter((v) => v > 0), gain = win.reduce((a, v) => a + v, 0), loss = after.filter((v) => v <= 0).reduce((a, v) => a + v, 0);
+    return { n: done.length, open: list.filter((r) => ["open", "pending"].includes(r.status)).length, win: done.length ? (win.length / done.length) * 100 : null,
+      after: gain + loss, avg: done.length ? (gain + loss) / done.length : null, pf: loss < 0 ? gain / Math.abs(loss) : null };
+  };
+  const A = agg(ai), V = agg(v4);
+  const head = pageHead("AI View", "Google Gemini reads the index desk every hour (9:30 am – 2:30 pm) and gives its own view and trade ideas, checked by the desk's rules");
+  if (!d) return render(app, head, h("p", { class: "empty" }, "No AI view yet. The first one comes after the 9:30 am index snapshot on a market day (or run \"AI View\" in GitHub Actions with force)."));
+  const legLine = (l) => `${l.action === "BUY" ? "Buy" : "Sell"} ${l.type === "FUT" ? "futures" : `${fmt0(l.strike)} ${l.type}`}${isNum(l.ltp) ? ` @ ${fmt(l.ltp)}` : ""}${isNum(l.delta) && l.type !== "FUT" ? ` (Δ ${Math.abs(l.delta).toFixed(2)}${isNum(l.oi) ? `, OI ${fmt0(l.oi)}` : ""})` : ""}`;
+  const box = (mode) => h("span", { class: `mode-box ${mode}` }, mode === "swing" ? "Swing" : "Intraday");
+  const took = (c) => idxTradeDialog({
+    symbol: c.symbol, mode: c.mode, strategy: c.strategy, name: c.name, source: "AI View",
+    legs: c.legs.map((l) => ({ action: l.action, type: l.type, strike: l.strike, expiry: l.expiry, lots: 1, entry: l.ltp, basis: l.basis })),
+    lot_size: lots[c.symbol], delta_hedge: false,
+    stop_inr: isNum(c.rules.stop_pnl) && lots[c.symbol] ? Math.round(Math.abs(c.rules.stop_pnl) * lots[c.symbol]) : null,
+    target_inr: isNum(c.rules.target_pnl) && lots[c.symbol] ? Math.round(c.rules.target_pnl * lots[c.symbol]) : null,
+    time_exit: c.rules.time_exit, notes: `AI View ${when(d.updated)}; ${c.risk_text || ""}`,
+  }, () => { location.hash = "#/itrades"; });
+  const card = (it) => {
+    const c = it.checked;
+    if (!c) return h("div", { class: "idea top" },
+      h("h3", null, h("span", null, h("span", { class: "rank" }, `#${it.rank}`), " ", it.symbol || "–", " ", it.mode ? box(it.mode) : null), h("small", null, STRAT_NAME[it.strategy] || it.strategy || "")),
+      h("div", { class: "trade-name neutral" }, "Not tradable: failed the desk's checks"),
+      h("div", { class: "meta" }, h("b", null, "Why it failed: "), it.rejected),
+      it.why ? h("div", { class: "meta muted" }, h("b", null, "Gemini's reason: "), it.why) : null);
+    const side = c.bias === "BULLISH" ? "LONG" : c.bias === "BEARISH" ? "SHORT" : null, lot = lots[c.symbol], r = c.rules;
+    const lv = r.exit_band
+      ? h("div", { class: "lv" },
+          h("div", null, h("span", null, "Credit"), h("b", null, fmt(c.net)), lot ? h("small", null, inr(c.net * lot)) : null),
+          h("div", null, h("span", null, "Stop (30%)"), h("b", null, lot ? inr(r.stop_pnl * lot) : fmt(r.stop_pnl))),
+          h("div", null, h("span", null, "Exit band"), h("b", null, `${fmt0(r.exit_band[0])}–${fmt0(r.exit_band[1])}`)))
+      : h("div", { class: "lv" },
+          h("div", null, h("span", null, "Spot"), h("b", null, fmt(c.spot))),
+          h("div", null, h("span", null, "Stop (spot)"), h("b", null, fmt(r.spot_stop))),
+          h("div", null, h("span", null, "Target (spot)"), h("b", null, fmt(r.spot_target))));
+    return h("div", { class: "idea top" },
+      h("h3", null, h("span", null, h("span", { class: "rank" }, `#${it.rank}`), " ", c.symbol, " ", box(c.mode)),
+        h("small", null, `${c.mode === "swing" ? "monthly" : "weekly"} ${dayLabel(c.expiry)}`)),
+      h("div", { class: "btn-row" }, side ? sideTag(side) : h("span", { class: "side none" }, h("i"), "Neutral (range)"),
+        h("span", { class: "meta" }, `Confidence ${isNum(it.confidence) ? it.confidence : "–"}/100${d.best === c.symbol ? " · Gemini's best idea" : ""}`)),
+      h("div", { class: `trade-name ${side === "LONG" ? "long" : side === "SHORT" ? "short" : "neutral"}` }, c.name),
+      lot ? h("div", { class: "btn-row" }, h("span", { class: "flag fno" }, `lot ${lot}`), isNum(c.max_loss) ? h("span", { class: "flag" }, `max loss ${fmt(c.max_loss)} pts${lot ? ` (${inr(c.max_loss * lot)})` : ""}`) : null) : null,
+      lv,
+      h("div", { class: "meta" }, c.legs.map(legLine).join(" · ")),
+      h("div", { class: "meta" }, h("b", null, "Why: "), it.why || "–"),
+      it.risks ? h("div", { class: "meta" }, h("b", null, "Risks: "), it.risks) : null,
+      it.entry_note ? h("div", { class: "meta" }, h("b", null, "Entry: "), it.entry_note) : null,
+      h("div", { class: "meta" }, h("b", null, "Exit: "), `${c.risk_text}; time exit ${when(r.time_exit)}.`),
+      h("div", { class: "meta muted" }, it.note || ""),
+      h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(c) }, "I took this trade")));
+  };
+  const mk = d.market || {};
+  const idxRows = SYMS.map((s2) => [s2, (d.indices || {})[s2]]).filter(([, v]) => v);
+  const legs = (r) => (r.legs || []).map((l) => `${l.action === "BUY" ? "B" : "S"} ${l.type === "FUT" ? "FUT" : `${fmt0(l.strike)}${l.type}`}`).join(" · ");
+  render(app, head,
+    d.error ? h("div", { class: "banner" }, `Last try ${when(d.error_at)}: ${d.error}. The view below is the last good one.`) : null,
+    h("p", { class: "note" }, `By ${d.model || "–"} at ${when(d.updated)} (snapshot ${when(d.snapshot)}). Gemini gets only the desk's own numbers (v4 reading, option chain with Greeks, Greeks trend, hourly / daily / 15-min candles), your index trades and the track records. The desk checks every idea: strikes must be in the chain, stop / target on the right side with reward ≥ 1.2× risk, your rules (intraday only NIFTY / SENSEX, no strangles on swing, no naked buying on rich premium, intraday entries until 2 pm). Ideas that pass are logged below and closed by their own rules, like the Index Track Record. Personal analysis, not advice.`),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, mk.headline || "Market"), h("p", null, mk.mood ? `Mood: ${mk.mood}` : "")),
+      h("div", { class: "panel", style: "padding:12px 14px" }, h("p", { style: "margin:0" }, mk.summary || "–"),
+        d.lessons ? h("p", { class: "meta", style: "margin:8px 0 0" }, h("b", null, "From past results: "), d.lessons) : null)),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, "Trade ideas"), h("p", null, "Checked by the desk before they are shown as tradable")),
+      (d.ideas || []).length ? h("div", { class: "ideas" }, d.ideas.map(card)) : h("p", { class: "empty" }, "Gemini sees no good setup right now (no trade is a valid answer).")),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, "View by index")),
+      h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
+        h("thead", null, h("tr", null, ["Index", "View", "Conf.", "Why", "Rules v4", "Watch"].map((c) => h("th", { class: "l" }, c)))),
+        h("tbody", null, idxRows.map(([s2, v]) => h("tr", { style: "cursor:default" },
+          h("td", { class: "l name" }, s2),
+          h("td", { class: "l" }, h("span", { class: `side ${AI_MOOD[v.view] || "none"}` }, h("i"), v.view || "–")),
+          h("td", null, isNum(v.confidence) ? v.confidence : "–"),
+          h("td", { class: "l", style: "white-space:normal;min-width:260px" }, v.why || "–"),
+          h("td", { class: "l", style: "white-space:normal;min-width:160px" }, h("b", null, v.rules_v4 || "–"), v.rules_comment ? h("small", { style: "display:block" }, v.rules_comment) : null),
+          h("td", { class: "l", style: "white-space:normal;min-width:180px" }, v.watch || "–")))))))),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, "AI track record"), h("p", null, first ? `Since ${dayLabel(first)}, compared with rule set v4 over the same days (after costs, per lot)` : "Starts with the first AI idea that passes the checks")),
+      h("div", { class: "stats" },
+        stat("AI: finished", A.n, `${A.open} open or waiting`),
+        stat("AI: win rate", isNum(A.win) ? `${Math.round(A.win)}%` : "–"),
+        stat("AI: after costs", A.n ? inr(A.after) : "–", isNum(A.avg) ? `avg ${inr(A.avg)}` : null, sign(A.after)),
+        stat("AI: profit factor", isNum(A.pf) ? A.pf.toFixed(2) : "–"),
+        stat("v4: finished", V.n, "same days"),
+        stat("v4: win rate", isNum(V.win) ? `${Math.round(V.win)}%` : "–"),
+        stat("v4: after costs", V.n ? inr(V.after) : "–", isNum(V.avg) ? `avg ${inr(V.avg)}` : null, sign(V.after))),
+      ai.length ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
+        h("thead", null, h("tr", null, ["Logged", "Index", "Mode", "Idea", "Conf.", "Status", "P&L ₹ / lot"].map((c, i) => h("th", { class: i < 6 ? "l" : null }, c)))),
+        h("tbody", null, ai.slice(0, 200).map((r) => {
+          const live = r.status === "open";
+          const pnl = r.status === "closed" ? (isNum(+((r.info || {}).net_inr)) ? +r.info.net_inr : +r.pnl_inr) : live ? +r.last_pnl_inr : null;
+          return h("tr", { style: "cursor:default" }, h("td", { class: "l" }, when(r.logged_ts)), h("td", { class: "l name" }, r.symbol), h("td", { class: "l" }, r.mode),
+            h("td", { class: "l name" }, STRAT_NAME[r.strategy] || r.strategy, h("small", null, legs(r)), (r.info || {}).why ? h("small", null, r.info.why) : null),
+            h("td", null, (r.info || {}).confidence ?? "–"),
+            h("td", { class: "l" }, r.status === "closed" ? `${r.exit_reason} ${when(r.exit_ts)}` : r.status === "void" ? h("span", { class: "muted" }, `void: ${r.exit_reason || ""}`) : live ? `open (${when(r.last_ts)})${(r.rules || {}).trail ? ` · stop trailed to ${fmt0(r.rules.spot_stop)}` : ""}` : "waiting for the next snapshot"),
+            h("td", { class: sign(pnl) }, isNum(pnl) ? inr(pnl) : "–", r.status === "closed" ? h("small", null, "after costs") : null));
+        })))))
+        : h("p", { class: "empty" }, "No AI idea logged yet.")),
+    (d.removed || []).length ? h("p", { class: "note" }, `${d.removed.length} sentence(s) were dropped because they quoted numbers that are not in the desk's data.`) : null);
 }
 
 // ------------------------------------------------------------------ routing
@@ -2135,6 +2256,7 @@ async function route() {
     else if (tab === "irecord") await viewIdxRecord(app);
     else if (tab === "watch") await viewWatch(app);
     else if (tab === "record") await viewRecord(app);
+    else if (tab === "ai") await viewAi(app);
     else if (tab === "readme") viewReadme(app);
     else await viewStocks(app);
   } catch (err) {
