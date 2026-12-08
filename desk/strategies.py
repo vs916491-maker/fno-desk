@@ -50,9 +50,17 @@ def _leg_from_row(r: pd.Series, kind: str, action: str, expiry: str) -> dict:
             "vega": float(r.vega)}
 
 
-def opt_leg(g, kind, target, action, expiry):
-    r = greeks.strike_for_delta(g, kind, target)
-    return None if r is None else _leg_from_row(r, kind, action, expiry)
+def opt_leg(g, kind, target, action, expiry, lo=None, hi=None):
+    """Strike nearest `target` delta with good OI (V4_OI_MIN_FRAC of the band's top OI); band lo..hi, default
+    target +/- V4_LEG_BAND."""
+    lo = target - config.V4_LEG_BAND if lo is None else lo
+    hi = target + config.V4_LEG_BAND if hi is None else hi
+    r = greeks.liquid_strike_for_delta(g, kind, target, lo, hi, config.V4_OI_MIN_FRAC)
+    if r is None:
+        return None
+    leg = _leg_from_row(r, kind, action, expiry)
+    leg["oi"] = float(r[f"{kind.lower()}_oi"])
+    return leg
 
 
 def leg_at(g, kind, strike, action, expiry):
@@ -186,7 +194,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
         kind, okind = ("CE", "PE") if side > 0 else ("PE", "CE")
         bias = "LONG" if side > 0 else "SHORT"
         F_legs = fut_legs("BUY" if side > 0 else "SELL", fut, g, fwd, exp)
-        H = opt_leg(g, okind, config.V4_HEDGE_DELTA, "BUY", exp)
+        H = opt_leg(g, okind, config.V4_HEDGE_DELTA, "BUY", exp, config.V4_HEDGE_DELTA, config.V4_HEDGE_DMAX)
         lvl = (view.get("premium") or {}).get("level")
         # his rule 5: no naked option buying as the preferred trade when premium is rich
         prefer_fut = kind_tag == "swing" or spiking or lvl == "rich"
@@ -194,7 +202,7 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
             legs = F_legs + [H]
             add("fut_hedge", f"{'Long' if side > 0 else 'Short'} futures + buy {H['strike']:,.0f} {okind}", bias, legs, [],
                 90 if prefer_fut else 70,
-                f"{mode_word}: futures for the move, the {H['strike']:,.0f} {okind} (delta {abs(H['delta']):.2f}) caps a gap against it. "
+                f"{mode_word}: futures for the move, the {H['strike']:,.0f} {okind} (delta {abs(H['delta']):.2f}, OI {H.get('oi', 0):,.0f}) caps a gap against it. "
                 f"Stop {stop:,.0f}, target {tgt:,.0f} on spot; {sessions_word}."
                 + (" SENSEX has no futures feed: the future is a synthetic (ATM call and put)." if F_legs[0]["type"] != "FUT" else ""),
                 spot_rules(legs, stop, tgt), {"role": "main" if prefer_fut else "alternative"})
