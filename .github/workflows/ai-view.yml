@@ -1,0 +1,57 @@
+name: AI View (Gemini, hourly)
+
+# Runs after every index snapshot finishes; does the work only once an hour, after the snapshot at about :30
+# (09:30 ... 14:30 IST). If Gemini is busy, the :45 snapshot tries again. No schedule of its own, so nothing
+# to change in Supabase pg_cron. "Run workflow" with force = true makes a view at any time (test).
+on:
+  workflow_run:
+    workflows: ["Index snapshot (every 15 min)"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run now, even outside the hourly slot"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-view
+  cancel-in-progress: false
+
+jobs:
+  ai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Hourly slot?
+        id: gate
+        env:
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          # IST 09:25-14:59, minute 25-59 (python checks again and runs once per hour)
+          t=$(TZ=Asia/Kolkata date +%H%M); m=$(TZ=Asia/Kolkata date +%M)
+          if [ "$FORCE" = "true" ] || { [ "$t" -ge 0925 ] && [ "$t" -le 1459 ] && [ "$m" -ge 25 ]; }; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not the hourly AI slot ($t IST)"; echo "go=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.go == 'true'
+        uses: actions/checkout@v4
+      - if: steps.gate.outputs.go == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.gate.outputs.go == 'true'
+        run: pip install -r requirements.txt
+      - if: steps.gate.outputs.go == 'true'
+        name: Ask Gemini
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: python -m desk.ai_view
