@@ -452,3 +452,4 @@ details.run > .panel { margin-top: 4px; }
 .idea .trade-name.long { color: var(--pos-text); }
 .idea .trade-name.short { color: var(--neg-text); }
 .idea .trade-name.neutral { color: var(--warn-text); }
+.flag.warn { border-color: var(--warn-text); color: var(--warn-text); }

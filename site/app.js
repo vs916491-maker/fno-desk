@@ -2104,11 +2104,13 @@ function viewReadme(app) {
 
     sec("AI View (Google Gemini, free tier; 8 Dec 2026)", null,
       list([
-        "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), the desk sends Gemini what it already has for the 5 indices: the v4 reading (market condition, premium, gamma walls, swing base, factors, the v4 ideas and their failed checks), the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, your index trades and the track records (v4 and the AI's own). If Gemini is busy, the :45 snapshot tries again.",
-        "Gemini gives a view per index (Bullish / Bearish / Range / Stand aside, agree or disagree with v4) and at most 3 ideas: short strangle or iron condor (intraday NIFTY / SENSEX only), option buying, debit or credit spread, futures + OTM hedge.",
-        "The desk checks each idea before it is tradable: strikes in the chain with a price, the structure matches its name, stop and target on the right sides of spot with reward ≥ 1.2× risk, and your rules (intraday only NIFTY / SENSEX until 2 pm, no strangles or condors on swing, no naked option buying on rich premium). Ideas that fail are shown with the reason.",
-        "Passing ideas go to the AI track record (at most one open idea per index and mode, 2 intraday a day per index): filled at the next 15-minute snapshot and closed by their own rules like v4 (short premium: 30% of credit, exit band, India VIX level, 3:15 pm; directional: spot stop / target, swing trailing stop from +1R, 3rd session; option buying also when the premium doubles; credit spread at 50% of the credit). The AI never changes the v4 rules or ideas.",
-        "Sentences that quote numbers not in the desk's data are dropped. On the free tier Google may use what is sent (market data and your index trades) to improve its products.",
+        "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), the desk sends Gemini what it already has for the 5 indices: the v4 reading (market condition, premium, gamma walls, swing base, factors, the v4 ideas and their failed checks), the v4 Top 5 cards, the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, your index trades and the track records. If Gemini is busy, the :45 snapshot tries again.",
+        "a. Trade ideas with AI comments: an Agree / Partly / Disagree verdict and a comment on each v4 Top 5 card, up to 3 ideas of its own (short strangle or iron condor intraday on NIFTY / SENSEX, option buying, debit or credit spread, futures + OTM hedge) and a view per index.",
+        "The desk checks each AI idea before it is tradable: strikes in the chain with a price, the structure matches its name, stop and target on the right sides of spot with reward ≥ 1.2× risk, and your rules (intraday only NIFTY / SENSEX until 2 pm, no strangles or condors on swing, no naked option buying on rich premium). Ideas that fail are shown with the reason.",
+        "b. Auto-logged: the AI's own ideas with confidence 60 or more (one open per index and mode, 2 intraday a day per index) and the v4 cards it rated Agree. v4 cards rated Partly or Disagree are logged too, for comparison only. All are filled at the next 15-minute snapshot and closed by their own rules like v4 (short premium: 30% of credit, exit band, India VIX level, 3:15 pm; directional: spot stop / target, swing trailing stop from +1R, 3rd session; option buying also when the premium doubles; credit spread at 50% of the credit).",
+        "c. Track records: AI's own ideas, v4 cards by AI verdict (Agree / Partly / Disagree) and all v4 ideas over the same days, after costs. If Agree beats Disagree, the AI's judgement adds value.",
+        "d. Suggested improvements: every Friday about 4:15 pm Gemini reviews the last 4 weeks (Index Track Record, AI records, Stock Track Records Top 5 and your stock trades) and suggests at most 3 changes each to the index rules v4, the AI View and the stock screener v2, with the evidence (number of trades; under 10 = thin evidence). Nothing changes until you approve a change and ask for it.",
+        "Sentences that quote numbers not in the desk's data are dropped. On the free tier Google may use what is sent (market data and your trades) to improve its products. The AI never changes the v4 rules or ideas.",
       ])),
 
     sec("Timing", null,
@@ -2116,119 +2118,175 @@ function viewReadme(app) {
         "Stock screener: about 4 minutes after each hourly candle closes (10:19 … 15:19, and 15:34), plus the Run scanner button.",
         "Index analysis, option chain, suggested index trades (with Greeks), Index Track Record and My Index Trades: every 15 minutes, 9:15–15:30.",
         "Sector boost, regime light and results dates come from the Sector Strength site's evening update.",
-        "AI View: hourly after the ~:30 index snapshot, 9:30 am – 2:30 pm.",
+        "AI View: hourly after the ~:30 index snapshot, 9:30 am – 2:30 pm; Friday review about 4:15 pm.",
       ])));
 }
 
 // ------------------------------------------------------------------ tab: AI View (Gemini, 8 Dec 2026)
-/* Hourly (after the ~:30 index snapshot, 9:30-14:30) Gemini reads the index desk's data (v4 reading, chain with
-   Greeks, Greeks trend, candles, his index trades, track records) and gives a view per index plus up to 3 ideas.
-   Python checks every idea (desk/ai_view.py); ideas that pass are logged in index_ideas (|ai) and closed by their
-   own rules like v4, so the AI has its own track record here. Doc ai_view. */
+/* His layout (8 Dec 2026): a. trade ideas with AI comments (v4 Top 5 with the AI's verdict + the AI's own ideas),
+   b. auto-logged trades the AI thinks fit well (its own ideas with confidence >= 60 + v4 cards it rated Agree),
+   c. track records (AI own, v4 cards by AI verdict, all v4 over the same days), d. suggested improvements (Friday
+   review, doc ai_review). Hourly view: doc ai_view (desk/ai_view.py). Logged rows: index_ideas with info.ruleset
+   "ai" (own ideas) or "ai_v4" (v4 cards with info.verdict), filled and closed by the snapshot like v4. */
 const AI_MOOD = { Bullish: "long", Bearish: "short", Range: "none", Volatile: "none", Unclear: "none", "Stand aside": "none" };
+const AI_VERDICT_CLS = { Agree: "long", Partly: "none", Disagree: "short" };
+const AI_AREA = { index_v4: "Index rules v4", ai_view: "AI View itself", stock_v2: "Stock screener v2" };
 async function viewAi(app) {
-  const [d, rows0] = await Promise.all([doc("ai_view"), loadIdxIdeas().catch(() => [])]);
-  const sig = await doc("swing_signals").catch(() => null);
+  const [d, rv, sig, rows0] = await Promise.all([doc("ai_view"), doc("ai_review").catch(() => null), doc("swing_signals").catch(() => null),
+    loadIdxIdeas().catch(() => [])]);
   const lots = (sig || {}).lot_sizes || {};
-  const ai = rows0.filter((r) => (r.info || {}).ruleset === "ai");
-  const first = ai.length ? ai.map((r) => String(r.day)).sort()[0] : null;
-  const v4 = first ? rows0.filter((r) => (r.info || {}).ruleset === "v4" && String(r.day) >= first) : [];
+  const rsOf = (r) => (r.info || {}).ruleset;
+  const own = rows0.filter((r) => rsOf(r) === "ai"), rated = rows0.filter((r) => rsOf(r) === "ai_v4");
+  const first = [...own, ...rated].map((r) => String(r.day)).sort()[0] || null;
+  const v4 = first ? rows0.filter((r) => rsOf(r) === "v4" && String(r.day) >= first) : [];
+  const netOf = (r) => (isNum(+((r.info || {}).net_inr)) && (r.info || {}).net_inr !== null ? +r.info.net_inr : +r.pnl_inr);
   const agg = (list) => {
     const done = list.filter((r) => r.status === "closed" && r.pnl_inr !== null && isNum(+r.pnl_inr));
-    const after = done.map((r) => (isNum(+((r.info || {}).net_inr)) ? +r.info.net_inr : +r.pnl_inr));
-    const win = after.filter((v) => v > 0), gain = win.reduce((a, v) => a + v, 0), loss = after.filter((v) => v <= 0).reduce((a, v) => a + v, 0);
+    const v = done.map(netOf), win = v.filter((x) => x > 0), gain = win.reduce((a, x) => a + x, 0), loss = v.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
     return { n: done.length, open: list.filter((r) => ["open", "pending"].includes(r.status)).length, win: done.length ? (win.length / done.length) * 100 : null,
       after: gain + loss, avg: done.length ? (gain + loss) / done.length : null, pf: loss < 0 ? gain / Math.abs(loss) : null };
   };
-  const A = agg(ai), V = agg(v4);
-  const head = pageHead("AI View", "Google Gemini reads the index desk every hour (9:30 am – 2:30 pm) and gives its own view and trade ideas, checked by the desk's rules");
-  if (!d) return render(app, head, h("p", { class: "empty" }, "No AI view yet. The first one comes after the 9:30 am index snapshot on a market day (or run \"AI View\" in GitHub Actions with force)."));
+  const legsShort = (r) => (r.legs || []).map((l) => `${l.action === "BUY" ? "B" : "S"} ${l.type === "FUT" ? "FUT" : `${fmt0(l.strike)}${l.type}`}`).join(" · ");
   const legLine = (l) => `${l.action === "BUY" ? "Buy" : "Sell"} ${l.type === "FUT" ? "futures" : `${fmt0(l.strike)} ${l.type}`}${isNum(l.ltp) ? ` @ ${fmt(l.ltp)}` : ""}${isNum(l.delta) && l.type !== "FUT" ? ` (Δ ${Math.abs(l.delta).toFixed(2)}${isNum(l.oi) ? `, OI ${fmt0(l.oi)}` : ""})` : ""}`;
   const box = (mode) => h("span", { class: `mode-box ${mode}` }, mode === "swing" ? "Swing" : "Intraday");
-  const took = (c) => idxTradeDialog({
-    symbol: c.symbol, mode: c.mode, strategy: c.strategy, name: c.name, source: "AI View",
+  const verdictTag = (v) => h("span", { class: `side ${AI_VERDICT_CLS[v] || "none"}` }, h("i"), v ? `AI: ${v}` : "AI: no verdict");
+  const statusTxt = (r) => r.status === "closed" ? `${r.exit_reason} ${when(r.exit_ts)}` : r.status === "void" ? h("span", { class: "muted" }, `void: ${r.exit_reason || ""}`)
+    : r.status === "open" ? `open (${when(r.last_ts)})${(r.rules || {}).trail ? ` · stop trailed to ${fmt0(r.rules.spot_stop)}` : ""}` : "waiting for the next snapshot";
+  const pnlCell = (r) => { const p = r.status === "closed" ? netOf(r) : r.status === "open" ? +r.last_pnl_inr : null;
+    return h("td", { class: sign(p) }, isNum(p) ? inr(p) : "–", r.status === "closed" ? h("small", null, "after costs") : null); };
+  const sec = (letter, title, sub, ...kids) => h("section", null, h("div", { class: "section-head" }, h("h2", null, `${letter}. ${title}`), sub ? h("p", null, sub) : null), ...kids);
+  const head = pageHead("AI View", "Google Gemini reads the index desk every hour (9:30 am – 2:30 pm), comments on the v4 ideas, gives its own, tracks them, and reviews the rules every Friday");
+
+  const took = (c, src) => idxTradeDialog({
+    symbol: c.symbol, mode: c.mode, strategy: c.strategy, name: c.name, source: src,
     legs: c.legs.map((l) => ({ action: l.action, type: l.type, strike: l.strike, expiry: l.expiry, lots: 1, entry: l.ltp, basis: l.basis })),
     lot_size: lots[c.symbol], delta_hedge: false,
-    stop_inr: isNum(c.rules.stop_pnl) && lots[c.symbol] ? Math.round(Math.abs(c.rules.stop_pnl) * lots[c.symbol]) : null,
-    target_inr: isNum(c.rules.target_pnl) && lots[c.symbol] ? Math.round(c.rules.target_pnl * lots[c.symbol]) : null,
-    time_exit: c.rules.time_exit, notes: `AI View ${when(d.updated)}; ${c.risk_text || ""}`,
+    stop_inr: isNum((c.rules || {}).stop_pnl) && lots[c.symbol] ? Math.round(Math.abs(c.rules.stop_pnl) * lots[c.symbol]) : null,
+    target_inr: isNum((c.rules || {}).target_pnl) && lots[c.symbol] ? Math.round(c.rules.target_pnl * lots[c.symbol]) : null,
+    time_exit: (c.rules || {}).time_exit || null, notes: `${src} ${when((d || {}).updated)}${c.risk_text ? `; ${c.risk_text}` : ""}`,
   }, () => { location.hash = "#/itrades"; });
-  const card = (it) => {
+  const levels = (c, r) => (r.exit_band
+    ? h("div", { class: "lv" },
+        h("div", null, h("span", null, "Credit"), h("b", null, fmt(c.net)), lots[c.symbol] && isNum(c.net) ? h("small", null, inr(c.net * lots[c.symbol])) : null),
+        h("div", null, h("span", null, "Stop"), h("b", null, lots[c.symbol] && isNum(r.stop_pnl) ? inr(r.stop_pnl * lots[c.symbol]) : fmt(r.stop_pnl))),
+        h("div", null, h("span", null, "Exit band"), h("b", null, `${fmt0(r.exit_band[0])}–${fmt0(r.exit_band[1])}`)))
+    : h("div", { class: "lv" },
+        h("div", null, h("span", null, "Spot"), h("b", null, fmt(c.spot))),
+        h("div", null, h("span", null, "Stop (spot)"), h("b", null, fmt(r.spot_stop))),
+        h("div", null, h("span", null, "Target (spot)"), h("b", null, fmt(r.spot_target)))));
+
+  // ---- a. ideas with AI comments
+  const v4Card = (c) => {
+    const side = c.bias === "LONG" ? "LONG" : c.bias === "SHORT" ? "SHORT" : null;
+    return h("div", { class: "idea top" },
+      h("h3", null, h("span", null, h("span", { class: "rank" }, `v4 #${c.rank}`), " ", c.symbol, " ", box(c.mode)), h("small", null, `${c.mode === "swing" ? "monthly" : "weekly"} ${dayLabel(c.expiry)}`)),
+      h("div", { class: "btn-row" }, side ? sideTag(side) : h("span", { class: "side none" }, h("i"), "Neutral (range)"), verdictTag(c.verdict)),
+      h("div", { class: `trade-name ${side === "LONG" ? "long" : side === "SHORT" ? "short" : "neutral"}` }, c.name),
+      levels(c, c.rules || {}),
+      h("div", { class: "meta" }, (c.legs || []).map(legLine).join(" · ")),
+      h("div", { class: "meta" }, h("b", null, "AI comment: "), c.comment || "–"),
+      h("div", { class: "meta muted" }, c.note || ""),
+      h("div", { class: "btn-row" }, h("button", { class: "btn small", type: "button", onclick: () => took(c, "AI View (v4 card)") }, "I took this trade")));
+  };
+  const aiCard = (it) => {
     const c = it.checked;
     if (!c) return h("div", { class: "idea top" },
-      h("h3", null, h("span", null, h("span", { class: "rank" }, `#${it.rank}`), " ", it.symbol || "–", " ", it.mode ? box(it.mode) : null), h("small", null, STRAT_NAME[it.strategy] || it.strategy || "")),
+      h("h3", null, h("span", null, h("span", { class: "rank" }, `AI #${it.rank}`), " ", it.symbol || "–", " ", it.mode ? box(it.mode) : null), h("small", null, STRAT_NAME[it.strategy] || it.strategy || "")),
       h("div", { class: "trade-name neutral" }, "Not tradable: failed the desk's checks"),
       h("div", { class: "meta" }, h("b", null, "Why it failed: "), it.rejected),
       it.why ? h("div", { class: "meta muted" }, h("b", null, "Gemini's reason: "), it.why) : null);
-    const side = c.bias === "BULLISH" ? "LONG" : c.bias === "BEARISH" ? "SHORT" : null, lot = lots[c.symbol], r = c.rules;
-    const lv = r.exit_band
-      ? h("div", { class: "lv" },
-          h("div", null, h("span", null, "Credit"), h("b", null, fmt(c.net)), lot ? h("small", null, inr(c.net * lot)) : null),
-          h("div", null, h("span", null, "Stop (30%)"), h("b", null, lot ? inr(r.stop_pnl * lot) : fmt(r.stop_pnl))),
-          h("div", null, h("span", null, "Exit band"), h("b", null, `${fmt0(r.exit_band[0])}–${fmt0(r.exit_band[1])}`)))
-      : h("div", { class: "lv" },
-          h("div", null, h("span", null, "Spot"), h("b", null, fmt(c.spot))),
-          h("div", null, h("span", null, "Stop (spot)"), h("b", null, fmt(r.spot_stop))),
-          h("div", null, h("span", null, "Target (spot)"), h("b", null, fmt(r.spot_target))));
+    const side = c.bias === "BULLISH" ? "LONG" : c.bias === "BEARISH" ? "SHORT" : null, r = c.rules, lot = lots[c.symbol];
     return h("div", { class: "idea top" },
-      h("h3", null, h("span", null, h("span", { class: "rank" }, `#${it.rank}`), " ", c.symbol, " ", box(c.mode)),
-        h("small", null, `${c.mode === "swing" ? "monthly" : "weekly"} ${dayLabel(c.expiry)}`)),
+      h("h3", null, h("span", null, h("span", { class: "rank" }, `AI #${it.rank}`), " ", c.symbol, " ", box(c.mode)), h("small", null, `${c.mode === "swing" ? "monthly" : "weekly"} ${dayLabel(c.expiry)}`)),
       h("div", { class: "btn-row" }, side ? sideTag(side) : h("span", { class: "side none" }, h("i"), "Neutral (range)"),
         h("span", { class: "meta" }, `Confidence ${isNum(it.confidence) ? it.confidence : "–"}/100${d.best === c.symbol ? " · Gemini's best idea" : ""}`)),
       h("div", { class: `trade-name ${side === "LONG" ? "long" : side === "SHORT" ? "short" : "neutral"}` }, c.name),
-      lot ? h("div", { class: "btn-row" }, h("span", { class: "flag fno" }, `lot ${lot}`), isNum(c.max_loss) ? h("span", { class: "flag" }, `max loss ${fmt(c.max_loss)} pts${lot ? ` (${inr(c.max_loss * lot)})` : ""}`) : null) : null,
-      lv,
+      lot ? h("div", { class: "btn-row" }, h("span", { class: "flag fno" }, `lot ${lot}`), isNum(c.max_loss) ? h("span", { class: "flag" }, `max loss ${fmt(c.max_loss)} pts (${inr(c.max_loss * lot)})`) : null) : null,
+      levels(c, r),
       h("div", { class: "meta" }, c.legs.map(legLine).join(" · ")),
       h("div", { class: "meta" }, h("b", null, "Why: "), it.why || "–"),
       it.risks ? h("div", { class: "meta" }, h("b", null, "Risks: "), it.risks) : null,
       it.entry_note ? h("div", { class: "meta" }, h("b", null, "Entry: "), it.entry_note) : null,
       h("div", { class: "meta" }, h("b", null, "Exit: "), `${c.risk_text}; time exit ${when(r.time_exit)}.`),
       h("div", { class: "meta muted" }, it.note || ""),
-      h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(c) }, "I took this trade")));
+      h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(c, "AI View") }, "I took this trade")));
   };
-  const mk = d.market || {};
-  const idxRows = SYMS.map((s2) => [s2, (d.indices || {})[s2]]).filter(([, v]) => v);
-  const legs = (r) => (r.legs || []).map((l) => `${l.action === "BUY" ? "B" : "S"} ${l.type === "FUT" ? "FUT" : `${fmt0(l.strike)}${l.type}`}`).join(" · ");
-  render(app, head,
+  const mk = (d || {}).market || {};
+  const idxRows = SYMS.map((s2) => [s2, ((d || {}).indices || {})[s2]]).filter(([, v]) => v);
+  const secA = d ? sec("a", "Trade ideas with AI comments", `By ${d.model || "–"} at ${when(d.updated)} (snapshot ${when(d.snapshot)})`,
     d.error ? h("div", { class: "banner" }, `Last try ${when(d.error_at)}: ${d.error}. The view below is the last good one.`) : null,
-    h("p", { class: "note" }, `By ${d.model || "–"} at ${when(d.updated)} (snapshot ${when(d.snapshot)}). Gemini gets only the desk's own numbers (v4 reading, option chain with Greeks, Greeks trend, hourly / daily / 15-min candles), your index trades and the track records. The desk checks every idea: strikes must be in the chain, stop / target on the right side with reward ≥ 1.2× risk, your rules (intraday only NIFTY / SENSEX, no strangles on swing, no naked buying on rich premium, intraday entries until 2 pm). Ideas that pass are logged below and closed by their own rules, like the Index Track Record. Personal analysis, not advice.`),
-    h("section", null, h("div", { class: "section-head" }, h("h2", null, mk.headline || "Market"), h("p", null, mk.mood ? `Mood: ${mk.mood}` : "")),
-      h("div", { class: "panel", style: "padding:12px 14px" }, h("p", { style: "margin:0" }, mk.summary || "–"),
-        d.lessons ? h("p", { class: "meta", style: "margin:8px 0 0" }, h("b", null, "From past results: "), d.lessons) : null)),
-    h("section", null, h("div", { class: "section-head" }, h("h2", null, "Trade ideas"), h("p", null, "Checked by the desk before they are shown as tradable")),
-      (d.ideas || []).length ? h("div", { class: "ideas" }, d.ideas.map(card)) : h("p", { class: "empty" }, "Gemini sees no good setup right now (no trade is a valid answer).")),
-    h("section", null, h("div", { class: "section-head" }, h("h2", null, "View by index")),
-      h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
-        h("thead", null, h("tr", null, ["Index", "View", "Conf.", "Why", "Rules v4", "Watch"].map((c) => h("th", { class: "l" }, c)))),
-        h("tbody", null, idxRows.map(([s2, v]) => h("tr", { style: "cursor:default" },
-          h("td", { class: "l name" }, s2),
-          h("td", { class: "l" }, h("span", { class: `side ${AI_MOOD[v.view] || "none"}` }, h("i"), v.view || "–")),
-          h("td", null, isNum(v.confidence) ? v.confidence : "–"),
-          h("td", { class: "l", style: "white-space:normal;min-width:260px" }, v.why || "–"),
-          h("td", { class: "l", style: "white-space:normal;min-width:160px" }, h("b", null, v.rules_v4 || "–"), v.rules_comment ? h("small", { style: "display:block" }, v.rules_comment) : null),
-          h("td", { class: "l", style: "white-space:normal;min-width:180px" }, v.watch || "–")))))))),
-    h("section", null, h("div", { class: "section-head" }, h("h2", null, "AI track record"), h("p", null, first ? `Since ${dayLabel(first)}, compared with rule set v4 over the same days (after costs, per lot)` : "Starts with the first AI idea that passes the checks")),
-      h("div", { class: "stats" },
-        stat("AI: finished", A.n, `${A.open} open or waiting`),
-        stat("AI: win rate", isNum(A.win) ? `${Math.round(A.win)}%` : "–"),
-        stat("AI: after costs", A.n ? inr(A.after) : "–", isNum(A.avg) ? `avg ${inr(A.avg)}` : null, sign(A.after)),
-        stat("AI: profit factor", isNum(A.pf) ? A.pf.toFixed(2) : "–"),
-        stat("v4: finished", V.n, "same days"),
-        stat("v4: win rate", isNum(V.win) ? `${Math.round(V.win)}%` : "–"),
-        stat("v4: after costs", V.n ? inr(V.after) : "–", isNum(V.avg) ? `avg ${inr(V.avg)}` : null, sign(V.after))),
-      ai.length ? h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
-        h("thead", null, h("tr", null, ["Logged", "Index", "Mode", "Idea", "Conf.", "Status", "P&L ₹ / lot"].map((c, i) => h("th", { class: i < 6 ? "l" : null }, c)))),
-        h("tbody", null, ai.slice(0, 200).map((r) => {
-          const live = r.status === "open";
-          const pnl = r.status === "closed" ? (isNum(+((r.info || {}).net_inr)) ? +r.info.net_inr : +r.pnl_inr) : live ? +r.last_pnl_inr : null;
-          return h("tr", { style: "cursor:default" }, h("td", { class: "l" }, when(r.logged_ts)), h("td", { class: "l name" }, r.symbol), h("td", { class: "l" }, r.mode),
-            h("td", { class: "l name" }, STRAT_NAME[r.strategy] || r.strategy, h("small", null, legs(r)), (r.info || {}).why ? h("small", null, r.info.why) : null),
-            h("td", null, (r.info || {}).confidence ?? "–"),
-            h("td", { class: "l" }, r.status === "closed" ? `${r.exit_reason} ${when(r.exit_ts)}` : r.status === "void" ? h("span", { class: "muted" }, `void: ${r.exit_reason || ""}`) : live ? `open (${when(r.last_ts)})${(r.rules || {}).trail ? ` · stop trailed to ${fmt0(r.rules.spot_stop)}` : ""}` : "waiting for the next snapshot"),
-            h("td", { class: sign(pnl) }, isNum(pnl) ? inr(pnl) : "–", r.status === "closed" ? h("small", null, "after costs") : null));
-        })))))
-        : h("p", { class: "empty" }, "No AI idea logged yet.")),
-    (d.removed || []).length ? h("p", { class: "note" }, `${d.removed.length} sentence(s) were dropped because they quoted numbers that are not in the desk's data.`) : null);
+    h("div", { class: "panel", style: "padding:12px 14px;margin-bottom:12px" }, h("p", { style: "margin:0" }, h("b", null, mk.headline || ""), mk.mood ? ` (mood: ${mk.mood}) ` : " ", mk.summary || ""),
+      d.lessons ? h("p", { class: "meta", style: "margin:8px 0 0" }, h("b", null, "From past results: "), d.lessons) : null),
+    h("h3", null, "Rule engine v4 Top 5, with the AI's verdict"),
+    (d.v4_cards || []).length ? h("div", { class: "ideas" }, d.v4_cards.map(v4Card)) : h("p", { class: "empty" }, "No v4 Top 5 card at the time of this view."),
+    h("h3", null, "AI's own ideas"),
+    (d.ideas || []).length ? h("div", { class: "ideas" }, d.ideas.map(aiCard)) : h("p", { class: "empty" }, "Gemini sees no good setup of its own right now (no trade is a valid answer)."),
+    h("h3", null, "View by index"),
+    h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
+      h("thead", null, h("tr", null, ["Index", "View", "Conf.", "Why", "Rules v4", "Watch"].map((c) => h("th", { class: "l" }, c)))),
+      h("tbody", null, idxRows.map(([s2, v]) => h("tr", { style: "cursor:default" },
+        h("td", { class: "l name" }, s2), h("td", { class: "l" }, h("span", { class: `side ${AI_MOOD[v.view] || "none"}` }, h("i"), v.view || "–")),
+        h("td", null, isNum(v.confidence) ? v.confidence : "–"),
+        h("td", { class: "l", style: "white-space:normal;min-width:260px" }, v.why || "–"),
+        h("td", { class: "l", style: "white-space:normal;min-width:160px" }, h("b", null, v.rules_v4 || "–"), v.rules_comment ? h("small", { style: "display:block" }, v.rules_comment) : null),
+        h("td", { class: "l", style: "white-space:normal;min-width:180px" }, v.watch || "–"))))))))
+    : sec("a", "Trade ideas with AI comments", null, h("p", { class: "empty" }, "No AI view yet. The first one comes after the 9:30 am index snapshot on a market day (or run \"AI View\" in GitHub Actions with force)."));
+
+  // ---- b. auto-logged picks
+  const picks = [...own, ...rated.filter((r) => (r.info || {}).verdict === "Agree")].sort((a, b) => String(b.logged_ts).localeCompare(String(a.logged_ts)));
+  const today = istDate();
+  const showB = picks.filter((r) => ["open", "pending"].includes(r.status) || String(r.day) === today);
+  const pickTable = (list) => h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
+    h("thead", null, h("tr", null, ["Logged", "Index", "Mode", "Source", "Idea", "Status", "P&L ₹ / lot"].map((c, i) => h("th", { class: i < 6 ? "l" : null }, c)))),
+    h("tbody", null, list.map((r) => h("tr", { style: "cursor:default" }, h("td", { class: "l" }, when(r.logged_ts)), h("td", { class: "l name" }, r.symbol), h("td", { class: "l" }, r.mode),
+      h("td", { class: "l" }, rsOf(r) === "ai" ? `AI idea (conf. ${(r.info || {}).confidence ?? "–"})` : `v4 #${(r.info || {}).top_rank ?? "–"}, AI ${(r.info || {}).verdict}`),
+      h("td", { class: "l name" }, STRAT_NAME[r.strategy] || r.strategy, h("small", null, legsShort(r)), (r.info || {}).why || (r.info || {}).comment ? h("small", null, (r.info || {}).why || r.info.comment) : null),
+      h("td", { class: "l" }, statusTxt(r)), pnlCell(r)))))));
+  const secB = sec("b", "Auto-logged trades the AI thinks fit well", "Its own ideas with confidence 60+ and the v4 cards it rated Agree; open, waiting and today's",
+    showB.length ? pickTable(showB) : h("p", { class: "empty" }, "Nothing open or logged today."));
+
+  // ---- c. track records
+  const groups = [["AI's own ideas", own], ["v4 cards the AI rated Agree (AI picks)", rated.filter((r) => (r.info || {}).verdict === "Agree")],
+    ["v4 cards rated Partly", rated.filter((r) => (r.info || {}).verdict === "Partly")], ["v4 cards rated Disagree", rated.filter((r) => (r.info || {}).verdict === "Disagree")],
+    ["All v4 ideas (Index Track Record, same days)", v4]];
+  const secC = sec("c", "Track records", first ? `Since ${dayLabel(first)}; per lot, after costs. If "Agree" beats "Disagree", the AI's judgement adds value` : "Starts with the first logged AI idea or verdict",
+    h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
+      h("thead", null, h("tr", null, ["Group", "Finished", "Open", "Win rate", "After costs ₹", "Avg ₹", "Profit factor"].map((c, i) => h("th", { class: i === 0 ? "l" : null }, c)))),
+      h("tbody", null, groups.map(([label, list]) => { const g = agg(list); return h("tr", { style: "cursor:default" }, h("td", { class: "l name" }, label), h("td", null, g.n), h("td", null, g.open),
+        h("td", null, isNum(g.win) ? `${Math.round(g.win)}%` : "–"), h("td", { class: sign(g.after) }, g.n ? inr(g.after) : "–"), h("td", { class: sign(g.avg) }, inr(g.avg)),
+        h("td", null, isNum(g.pf) ? g.pf.toFixed(2) : "–")); }))))),
+    [...own, ...rated].length ? h("details", { style: "margin-top:10px" }, h("summary", null, `All AI-logged rows (${own.length + rated.length})`),
+      pickTable([...own, ...rated].sort((a, b) => String(b.logged_ts).localeCompare(String(a.logged_ts))).slice(0, 300))) : null);
+
+  // ---- d. Friday review
+  const L = (rv || {}).latest;
+  const suggCard = (s2) => h("div", { class: "idea top" },
+    h("h3", null, h("span", null, s2.title || "–"), h("small", null, AI_AREA[s2.area] || s2.area || "")),
+    h("div", { class: "btn-row" }, h("span", { class: "flag" }, `${s2.priority || "–"} priority`), h("span", { class: "flag" }, `${s2.sample_trades ?? "–"} trades`),
+      s2.thin_evidence ? h("span", { class: "flag warn" }, "thin evidence: keep watching") : null),
+    h("div", { class: "meta" }, h("b", null, "Change: "), s2.change || "–"),
+    s2.config_key ? h("div", { class: "meta" }, h("b", null, "Setting: "), `${s2.config_key}: ${JSON.stringify(s2.current)} → ${JSON.stringify(s2.proposed)}`) : null,
+    s2.note ? h("div", { class: "meta muted" }, s2.note) : null,
+    h("div", { class: "meta" }, h("b", null, "Evidence: "), s2.evidence || "–"),
+    s2.expected_effect ? h("div", { class: "meta" }, h("b", null, "Expected: "), s2.expected_effect) : null,
+    s2.risk ? h("div", { class: "meta" }, h("b", null, "Risk: "), s2.risk) : null);
+  const secD = sec("d", "Suggested improvements (Friday review)", L ? `Week ${L.week}, made ${when(L.made)} by ${L.model}. Nothing changes until you approve a suggestion and ask for it` : "Every Friday about 4:15 pm",
+    (rv || {}).error ? h("div", { class: "banner" }, `Last try ${when(rv.error_at)}: ${rv.error}`) : null,
+    L ? [
+      h("div", { class: "panel", style: "padding:12px 14px;margin-bottom:12px" }, h("p", { style: "margin:0" }, L.summary || "–"),
+        h("ul", { class: "meta", style: "margin:8px 0 0 18px;padding:0" }, Object.entries(L.scorecard || {}).map(([k, v]) => h("li", null, h("b", null, `${{ index_v4: "Index v4", ai_own_ideas: "AI ideas", ai_verdicts_on_v4: "AI verdicts", stock_v2: "Stock v2", his_stock_trades: "Your stock trades" }[k] || k}: `), v)))),
+      ...["index_v4", "ai_view", "stock_v2"].flatMap((ar) => { const list = (L.suggestions || []).filter((s2) => s2.area === ar);
+        return list.length ? [h("h3", null, AI_AREA[ar]), h("div", { class: "ideas" }, list.map(suggCard))] : []; }),
+      (L.keep || []).length ? h("div", { class: "meta", style: "margin-top:10px" }, h("b", null, "Working, leave it: "), L.keep.map((k) => `${AI_AREA[k.area] || k.area}: ${k.text}`).join(" · ")) : null,
+      (L.watch_next_week || []).length ? h("div", { class: "meta" }, h("b", null, "Watch next week: "), L.watch_next_week.join(" · ")) : null,
+      ((rv || {}).history || []).length ? h("details", { style: "margin-top:10px" }, h("summary", null, "Earlier weeks"),
+        rv.history.map((w) => h("div", { class: "meta" }, h("b", null, `${w.week}: `), (w.suggestions || []).map((s2) => s2.title).join(" · ") || "no suggestions"))) : null,
+    ] : h("p", { class: "empty" }, "No review yet. The first one comes on Friday after the close."));
+
+  render(app, head,
+    h("p", { class: "note" }, "Gemini (free tier) gets only the desk's own data: the v4 reading, the option chain with Greeks, the Greeks trend, hourly / daily / 15-min candles, your index trades and the track records. The desk checks every AI idea (strikes in the chain, stop / target on the right side with reward ≥ 1.2× risk, your rules: intraday only NIFTY / SENSEX until 2 pm, no strangles on swing, no naked buying on rich premium). Every logged idea is filled at the next 15-minute snapshot and closed by its own rules, like the Index Track Record. Personal analysis, not advice."),
+    secA, secB, secC, secD,
+    d && (d.removed || []).length ? h("p", { class: "note" }, `${d.removed.length} sentence(s) were dropped because they quoted numbers that are not in the desk's data.`) : null);
 }
 
 // ------------------------------------------------------------------ routing
