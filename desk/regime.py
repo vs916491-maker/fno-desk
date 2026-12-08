@@ -48,10 +48,105 @@ def adr(df: pd.DataFrame, before_day, n: int = 20) -> float | None:
     return float((day.hi - day.lo).mean()) if len(day) >= min(n, 10) else None
 
 
-def swing_setup(df: pd.DataFrame, now: datetime, spot: float | None) -> dict:
-    """Is the last completed hourly candle a breakout / breakdown of a qualifying base?"""
-    out = {"state": "none", "note": "", "checked": now.strftime("%Y-%m-%dT%H:%M")}
+def swing_setup(df: pd.DataFrame, now: datetime, spot: float | None, m15: pd.DataFrame | None = None,
+                fo: dict | None = None) -> dict:
+    """Is the last completed hourly candle a breakout / breakdown of a qualifying base? A breakout on today's 09:15
+    candle is never traded as it is (his rule, 8 Dec 2026): it needs the 15-minute confirmation in confirm_915()."""
     c = completed_hourly(df, now)
+    out = _hourly_breakout(c, now, spot)
+    today = pd.Timestamp(now).normalize()
+    first = c[(c.index >= today) & (c.index.strftime("%H:%M") == "09:15")] if not c.empty else c
+    if out.get("side") and out.get("candle_ts", "").endswith("09:15"):
+        return confirm_915(out, m15, now, spot, fo)
+    if out["state"] in ("breakout_up", "breakdown") or first.empty or len(c[c.index > first.index[0]]) == 0:
+        return out
+    # a later candle is not a breakout itself: is today's 09:15 candle still waiting for its confirmation?
+    early = _hourly_breakout(c[c.index <= first.index[0]], now, spot)
+    return confirm_915(early, m15, now, spot, fo) if early.get("side") else out
+
+
+def confirm_915(s: dict, m15: pd.DataFrame | None, now: datetime, spot: float | None, fo: dict | None) -> dict:
+    """His rule (8 Dec 2026) for a breakout on the 09:15 hourly candle. From 10:15, at least V4_915_MIN_CANDLES
+    completed 15-minute candles must close beyond the middle of the 09:15 candle (above for a long) with a high-low
+    range of at most V4_915_RANGE_ADR x the average daily range; then a 15-minute candle (closing by V4_915_UNTIL)
+    must close beyond that consolidation, and the F&O data must agree at that point: monthly futures OI above the
+    day's first snapshot with the futures price up (long build-up; short build-up for a short) AND the monthly PCR
+    above the day's first reading (below for a short). SENSEX has no futures feed: PCR only. Stop just beyond the
+    consolidation (V4_STOP_BUF), target unchanged (base height from the breakout level), reward >= V4_MIN_RR x risk."""
+    side = s["side"]
+    o, h, l, cl = s["candle"]
+    mid = (h + l) / 2
+    head = (f"{'Breakout above' if side > 0 else 'Breakdown below'} the base on today's 09:15 hourly candle "
+            f"(base {s['base_low']:,.0f}–{s['base_high']:,.0f}). Opening-candle breakouts need confirmation: ")
+    base = {k: s[k] for k in ("candle_ts", "candle_end", "base_high", "base_low", "base_height", "adr", "base_adr", "candle")
+            if k in s}
+    out = {**base, "checked": now.strftime("%Y-%m-%dT%H:%M"), "side915": side, "mid915": round(mid, 2)}
+    lim = config.V4_915_RANGE_ADR * s["adr"]
+    rule = (f"{config.V4_915_MIN_CANDLES}+ fifteen-minute candles closing {'above' if side > 0 else 'below'} the 09:15 "
+            f"candle's middle {mid:,.0f} within a range of {lim:,.0f} (half the daily range), then a 15-min close beyond "
+            f"that range with futures OI and PCR agreeing.")
+    if m15 is None or m15.empty:
+        out.update(state="wait_915", note=head + rule + " No 15-minute candles from Yahoo yet.")
+        return out
+    today = pd.Timestamp(now).normalize()
+    m = m15[(m15.index >= today + timedelta(hours=10, minutes=15))].copy()
+    m["end"] = m.index + timedelta(minutes=15)
+    m = m[m.end + timedelta(minutes=3) <= pd.Timestamp(now)]
+    trig = None
+    for j in range(len(m)):
+        row, cons = m.iloc[j], m.iloc[:j]
+        if j >= config.V4_915_MIN_CANDLES:
+            ch, clo = float(cons.High.max()), float(cons.Low.min())
+            beyond = float(row.Close) > ch if side > 0 else float(row.Close) < clo
+            if beyond and row.end.strftime("%H:%M") <= config.V4_915_UNTIL:
+                trig = (row, ch, clo)
+                break
+        if (float(row.Close) - mid) * side < 0:
+            out.update(state="failed_915", note=head + rule + f" The {m.index[j]:%H:%M} candle closed back past the middle: no trade today.")
+            return out
+        seen = m.iloc[:j + 1]
+        if float(seen.High.max()) - float(seen.Low.min()) > lim:
+            out.update(state="failed_915", note=head + rule + f" By {m.index[j]:%H:%M} the 15-min range was wider than {lim:,.0f}: no consolidation.")
+            return out
+    if trig is None:
+        late = pd.Timestamp(now).strftime("%H:%M") > config.V4_915_UNTIL
+        out.update(state="failed_915" if late else "wait_915",
+                   note=head + rule + (" No confirmation by the cut-off: no trade today." if late else
+                                       f" Waiting: {len(m)} candle(s) so far."))
+        return out
+    row, ch, clo = trig
+    age = (pd.Timestamp(now) - row.end).total_seconds() / 60
+    stop = clo * (1 - config.V4_STOP_BUF) if side > 0 else ch * (1 + config.V4_STOP_BUF)
+    target = s["target"]
+    px = float(spot) if spot else float(row.Close)
+    risk, reward = (px - stop) * side, (target - px) * side
+    out.update({"side": side, "stop": round(stop, 2), "target": round(target, 2), "age_min": round(age),
+                "risk": round(risk, 2), "reward": round(reward, 2), "cons": [round(clo, 2), round(ch, 2)],
+                "trigger_ts": row.name.strftime("%Y-%m-%dT%H:%M")})
+    fo = fo or {}
+    oi_ok = None if fo.get("oi_now") is None else (fo["oi_now"] > fo["oi_open"] and (fo["px_now"] - fo["px_open"]) * side > 0)
+    pcr_ok = None if fo.get("pcr_now") is None else (fo["pcr_now"] - fo["pcr_open"]) * side > 0
+    fo_txt = (f"futures OI {fo['oi_open']:,.0f}→{fo['oi_now']:,.0f}, price {fo['px_open']:,.0f}→{fo['px_now']:,.0f}" if oi_ok is not None
+              else "no futures OI") + (f"; PCR {fo['pcr_open']:.2f}→{fo['pcr_now']:.2f}" if pcr_ok is not None else "; no PCR")
+    note = (head + f"held above the middle {mid:,.0f}" if side > 0 else head + f"held below the middle {mid:,.0f}") + \
+        (f", 15-min range {clo:,.0f}–{ch:,.0f}, broken at {row.name:%H:%M}; {fo_txt}. Stop {stop:,.0f}, target {target:,.0f}.")
+    out["fo"] = {"oi_ok": oi_ok, "pcr_ok": pcr_ok}
+    if age > config.V4_915_FRESH_MIN:
+        out.update(state="stale", note=note + f" Signal is {age:.0f} min old: too late to enter.")
+    elif oi_ok is False or pcr_ok is not True:
+        out.update(state="fo_wait", note=note + " F&O data does not confirm (needs futures build-up and PCR in the trade's direction).")
+    elif risk <= 0:
+        out.update(state="failed", note=note + " Spot is already back beyond the stop.")
+    elif reward < config.V4_MIN_RR * risk:
+        out.update(state="thin", note=note + f" Reward {reward:,.0f} is under {config.V4_MIN_RR:g}× the risk {risk:,.0f}: skipped.")
+    else:
+        out.update(state="breakout_up" if side > 0 else "breakdown", note=note + " Confirmed.")
+    return out
+
+
+def _hourly_breakout(c: pd.DataFrame, now: datetime, spot: float | None) -> dict:
+    """The plain hourly rule on completed candles `c`: is the last one a breakout / breakdown of a qualifying base?"""
+    out = {"state": "none", "note": "", "checked": now.strftime("%Y-%m-%dT%H:%M")}
     N = config.V4_BASE_N
     if len(c) < N + 1:
         out.update(state="no_data", note="Not enough hourly candles yet.")
