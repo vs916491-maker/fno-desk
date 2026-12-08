@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -33,9 +32,8 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
-import requests
-
 from . import config, greeks, idx_record, store
+from .gemini import BUSY, allowed_numbers, clean_text, gemini, pick_model, scrub
 from .sources import yahoo_chart
 
 IST = ZoneInfo(config.TZ)
@@ -51,89 +49,12 @@ AI_CHAIN_STRIKES = 10               # strikes each side of ATM sent to Gemini
 AI_HOURLY_CANDLES = 30
 AI_DAILY_CANDLES = 20
 AI_RECORD_DAYS = 30                 # track-record window sent as feedback
+AI_MIN_CONF = 60                    # his choice (8 Dec 2026): the AI's own ideas are auto-logged from confidence 60
+RS_V4 = "ai_v4"                     # v4 Top 5 cards copied into the record with the AI's verdict (Agree / Partly / Disagree)
+VERDICTS = ("Agree", "Partly", "Disagree")
 STRATEGIES = ("short_strangle", "iron_condor", "long_option", "debit_spread", "credit_spread", "futures_hedge")
 PREMIUM_SELL = ("short_strangle", "iron_condor")
-
-# ---------------------------------------------------------------- Gemini (same client as Global Macro Desk's gmd/ai.py)
-API = "https://generativelanguage.googleapis.com/v1beta"
-FALLBACK_MODELS = ["gemini-flash-latest", "gemini-2.5-flash"]
-BUSY = "busy/rate limit"
-SKIP_WORDS = ("image", "tts", "audio", "live", "embedding", "aqa", "learnlm", "gemma", "robotics", "computer")
-
-
-def pick_model(key: str) -> list[str]:
-    """Best text 'flash' models this key can use, newest stable first; Flash-Lite as backup."""
-    try:
-        r = requests.get(f"{API}/models", params={"key": key, "pageSize": 200}, timeout=20)
-        names = [m["name"].split("/")[-1] for m in r.json().get("models", [])
-                 if "generateContent" in m.get("supportedGenerationMethods", [])]
-    except Exception:  # noqa: BLE001
-        return FALLBACK_MODELS
-    flash = [n for n in names if "flash" in n and not any(w in n for w in SKIP_WORDS)]
-
-    def rank(n):
-        v = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
-        ver = float(v.group(1)) if v else 0
-        unstable = any(w in n for w in ("preview", "exp"))
-        return (not unstable, "lite" not in n, ver, -len(n))
-    flash.sort(key=rank, reverse=True)
-    full = [n for n in flash if "lite" not in n][:3]
-    lite = [n for n in flash if "lite" in n and not any(w in n for w in ("preview", "exp"))][:1]
-    picked = full + lite + [m for m in FALLBACK_MODELS if m not in full + lite]
-    print("Gemini models to try:", ", ".join(picked))
-    return picked
-
-
-def gemini(key: str, models: list[str], prompt: str, system: str, deadline: float) -> tuple[dict, str]:
-    body = {"systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json", "maxOutputTokens": 16384}}
-    errors: list[str] = []
-    for m in models:
-        for attempt in range(2):
-            if time.time() > deadline:
-                errors.append(f"{m}: out of time ({BUSY})")
-                raise RuntimeError(" | ".join(errors))
-            try:
-                r = requests.post(f"{API}/models/{m}:generateContent", headers={"x-goog-api-key": key},
-                                  json=body, timeout=150)
-                if r.status_code in (429, 500, 502, 503, 504):
-                    err = f"{m}: HTTP {r.status_code} {BUSY} (try {attempt + 1}) {short_error(r)}"
-                    errors.append(err)
-                    print("  " + err)
-                    if attempt == 0 and r.status_code != 429:
-                        time.sleep(15)
-                        continue
-                    break                       # 429 = this model's quota: go to the next model
-                if r.status_code != 200:
-                    err = f"{m}: HTTP {r.status_code} {short_error(r)}"
-                    errors.append(err)
-                    print("  " + err)
-                    break
-                j = r.json()
-                cand = (j.get("candidates") or [{}])[0]
-                parts = (cand.get("content") or {}).get("parts") or []
-                text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-                text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
-                if not text:
-                    raise ValueError(f"empty answer (finishReason {cand.get('finishReason')})")
-                usage = j.get("usageMetadata") or {}
-                print(f"  {m}: tokens in {usage.get('promptTokenCount')}, out {usage.get('candidatesTokenCount')}")
-                return json.loads(text), m
-            except Exception as e:  # noqa: BLE001
-                err = f"{m}: {type(e).__name__} {str(e)[:160]}"
-                errors.append(err)
-                print("  " + err)
-                break
-    raise RuntimeError(" | ".join(errors) or "no model answered")
-
-
-def short_error(r) -> str:
-    try:
-        return str(r.json().get("error", {}).get("message", ""))[:160]
-    except Exception:  # noqa: BLE001
-        return r.text[:160]
-
+TEXT_KEYS = ("headline", "summary", "why", "rules_comment", "watch", "risks", "entry_note", "lessons", "comment")
 
 # ---------------------------------------------------------------- helpers
 def now_ist() -> datetime:
@@ -267,10 +188,11 @@ def record(db, today: date) -> tuple[dict, list]:
     for r in rows:
         info = r.get("info") or {}
         rs = info.get("ruleset")
-        if rs not in ("v4", RS):
+        if rs not in ("v4", RS, RS_V4):
             continue
         net = info.get("net_inr", r.get("pnl_inr"))
-        k = f"{'AI' if rs == RS else 'rules v4'} | {r['mode']} | {r['strategy']}"
+        who = {"v4": "rules v4", RS: "AI own ideas", RS_V4: f"v4 cards the AI rated {info.get('verdict')}"}[rs]
+        k = f"{who} | {r['mode']} | {r['strategy']}"
         s = summ.setdefault(k, {"trades": 0, "wins": 0, "net_inr_after_costs": 0.0})
         s["trades"] += 1
         s["wins"] += 1 if (net or 0) > 0 else 0
@@ -283,7 +205,44 @@ def record(db, today: date) -> tuple[dict, list]:
     return summ, ai
 
 
-def build_input(db, now: datetime, ss: dict, oc: dict, gch: dict) -> dict:
+def v4_cards(ss: dict) -> list[dict]:
+    """The v4 Top 5 index cards of this snapshot (same ranking as the F&O Index Screener), main idea of each."""
+    views = [v for m in ("swing", "intraday") for v in (((ss or {}).get("views") or {}).get(m) or {}).values()]
+    try:
+        cards = idx_record.top5(views)
+    except Exception as e:  # noqa: BLE001
+        print(f"  v4 Top 5: {type(e).__name__} {e}")
+        return []
+    out = []
+    for c in cards:
+        v, m = c["view"], c["main"]
+        st, rg = v.get("swing_setup") or {}, v.get("regime") or {}
+        kind = "swing" if v["mode"] == "swing" else "short" if m["strategy"] == "strangle" else "directional"
+        out.append({
+            "id": f"v4-{c['rank']}", "rank": c["rank"], "symbol": v["symbol"], "mode": v["mode"], "kind": kind,
+            "name": m.get("name"), "strategy": m.get("strategy"), "bias": m.get("bias"), "expiry": str(v.get("expiry"))[:10],
+            "spot": v.get("spot"), "why": m.get("why"), "exit": m.get("exit"), "net": m.get("net"), "net_kind": m.get("net_kind"),
+            "max_loss": m.get("max_loss"), "max_profit": m.get("max_profit"), "fit": m.get("fit"), "group": m.get("group"),
+            "legs": [{k: l.get(k) for k in ("action", "type", "strike", "expiry", "ltp", "basis", "qty", "delta", "oi") if l.get(k) is not None}
+                     for l in m.get("legs") or []],
+            "rules": m.get("rules") or {}, "alternative": (c.get("alt") or {}).get("name"),
+            "setup_candle": st.get("candle_ts"), "premium": (v.get("premium") or {}).get("level"),
+            "vol": (v.get("vol") or {}).get("state"), "gamma": (v.get("gamma") or {}).get("regime"), "regime": rg.get("state"),
+            "score": v.get("score"), "strength": v.get("strength") or None,
+        })
+    return out
+
+
+def card_for_ai(c: dict) -> dict:
+    r = c["rules"]
+    return {"id": c["id"], "symbol": c["symbol"], "mode": c["mode"], "kind": c["kind"], "idea": c["name"], "bias": c["bias"],
+            "expiry": c["expiry"], "legs": [f"{l['action']} {l['type']} {l.get('strike') or ''} @ {l.get('ltp')}".strip() for l in c["legs"]],
+            "net_premium": c["net"], "net_kind": c["net_kind"], "spot_stop": r.get("spot_stop"), "spot_target": r.get("spot_target"),
+            "stop_pnl_per_unit": r.get("stop_pnl"), "exit_band": r.get("exit_band"), "exit_vix": r.get("exit_vix"),
+            "rule_engine_reason": c["why"], "exit_rules": c["exit"], "alternative_structure": c["alternative"]}
+
+
+def build_input(db, now: datetime, ss: dict, oc: dict, gch: dict, cards: list[dict] | None = None) -> dict:
     today = now.date()
     views = (ss or {}).get("views") or {}
     vd = get_doc(db, "vix_daily") or {}
@@ -340,6 +299,7 @@ def build_input(db, now: datetime, ss: dict, oc: dict, gch: dict) -> dict:
         "india_vix_daily_closes": dict(list((vd.get("closes") or vd).items())[-10:]) if isinstance(vd, dict) else vd,
         "event_dates_no_selling": [d for d in getattr(config, "EVENT_DATES", {}) if str(d) >= str(today)][:5],
         "indices": indices,
+        "rule_engine_v4_top5_cards": [card_for_ai(c) for c in cards or []],
         "his_index_trades": his_trades(db),
         "track_record_last_30_days": summ,
         "your_past_ai_ideas": ai_past,
@@ -389,10 +349,14 @@ SCHEMA = """Return JSON:
             "range_low": number or null, "range_high": number or null,
             "confidence": 0-100, "why": "2-3 sentences", "risks": "1-2 sentences",
             "entry_note": "1 sentence: when / how to enter"}],
+ "v4_comments": [{"id": "v4-1", "verdict": "Agree|Partly|Disagree", "comment": "1-2 sentences: would you take this rule-engine
+                  trade now, and why / why not"}],
  "best": "symbol of the single best idea, or 'none'",
  "lessons": "1-2 sentences: what the past results (his trades, the track records, your past ideas) suggest now"
 }
-Idea rules: at most 3 ideas (0 is fine). One leg per strike. Structures:
+Give a v4_comments entry for every card in rule_engine_v4_top5_cards (empty list if there are none).
+"confidence" is how likely the idea is to work as planned; ideas under 60 are shown but not traded.
+Idea rules: at most 3 ideas (0 is fine); do not repeat a v4 card as your own idea (comment on it instead). One leg per strike. Structures:
  short_strangle = SELL CE above spot + SELL PE below spot (intraday only), give range_low / range_high: the spot
    band outside which the range view is wrong (it closes the trade); it must contain spot.
  iron_condor = short_strangle + BUY CE further up + BUY PE further down (intraday only), range as above.
@@ -401,72 +365,6 @@ Idea rules: at most 3 ideas (0 is fine). One leg per strike. Structures:
  futures_hedge = FUT BUY + BUY PE (bullish) or FUT SELL + BUY CE (bearish), hedge strike about 0.20-0.50 delta with good OI.
  Directional ideas (all except short_strangle / iron_condor) need spot_stop and spot_target on the index spot,
  on the right sides of spot, with reward at least 1.2 x risk."""
-
-
-# ---------------------------------------------------------------- number check (as on Global Macro Desk)
-NUM = re.compile(r"(?<![\w.])[-+−]?\d[\d,]*(?:\.\d+)?")
-
-
-def allowed_numbers(obj) -> set[float]:
-    out = set()
-
-    def walk(o):
-        if isinstance(o, bool) or o is None:
-            return
-        if isinstance(o, (int, float)):
-            for v in (o, abs(o)):
-                out.update({round(v, 0), round(v, 1), round(v, 2), round(v, 3)})
-                out.update({round(v * 100, 0), round(v * 100, 1)})
-        elif isinstance(o, str):
-            for m in NUM.findall(o):
-                try:
-                    walk(float(m.replace(",", "").replace("−", "-")))
-                except ValueError:
-                    pass
-        elif isinstance(o, dict):
-            for v in o.values():
-                walk(v)
-        elif isinstance(o, list):
-            for v in o:
-                walk(v)
-    walk(obj)
-    return out
-
-
-def ok_number(tok: str, allowed: set[float]) -> bool:
-    try:
-        v = float(tok.replace(",", "").replace("−", "-").lstrip("+"))
-    except ValueError:
-        return True
-    if abs(v) <= 12 and v == int(v):
-        return True
-    if 1990 <= v <= 2035:
-        return True
-    # tight for index levels (26,000 -> +/-13 pts) so a made-up level is caught; rounding to 1 decimal still passes
-    return any(abs(abs(v) - a) <= max(0.051, abs(a) * 0.0005) for a in allowed)
-
-
-def clean_text(text, allowed: set[float], removed: list[str]):
-    if not isinstance(text, str):
-        return text
-    keep = []
-    for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
-        if [t for t in NUM.findall(sent) if not ok_number(t, allowed)]:
-            removed.append(sent)
-        else:
-            keep.append(sent)
-    return " ".join(keep)
-
-
-TEXT_KEYS = ("headline", "summary", "why", "rules_comment", "watch", "risks", "entry_note", "lessons")
-
-
-def scrub(o, allowed, removed):
-    if isinstance(o, list):
-        return [scrub(v, allowed, removed) for v in o]
-    if isinstance(o, dict):
-        return {k: (clean_text(v, allowed, removed) if k in TEXT_KEYS else scrub(v, allowed, removed)) for k, v in o.items()}
-    return o
 
 
 # ---------------------------------------------------------------- checking an idea
@@ -655,6 +553,10 @@ def log_ai(db, ok: list[dict], now: datetime, ts: str, lots: dict, model: str) -
     for it in ok:
         c = it["checked"]
         k = (c["mode"], c["symbol"])
+        conf = it.get("confidence")
+        if not isinstance(conf, (int, float)) or conf < AI_MIN_CONF:
+            it["logged"], it["note"] = False, f"not logged: confidence {conf} is under {AI_MIN_CONF}"
+            continue
         if k in busy:
             it["logged"], it["note"] = False, f"not logged: an AI {c['mode']} idea on {c['symbol']} is still open"
             continue
@@ -679,6 +581,51 @@ def log_ai(db, ok: list[dict], now: datetime, ts: str, lots: dict, model: str) -
             "hedges": [],
         })
         it["logged"], it["note"] = True, "logged in the AI track record (filled at the next 15-min snapshot)"
+    if rows:
+        db.insert_new("index_ideas", rows, "key")
+
+
+def log_v4(db, cards: list[dict], now: datetime, ts: str, lots: dict, model: str) -> None:
+    """Copies each v4 Top 5 card the AI rated into index_ideas (|ai_v4) with its verdict, filled at the next
+    snapshot like every idea, so the record shows whether v4 trades the AI agreed with beat the ones it did not.
+    Once per card: intraday once per index and kind a day, swing once per breakout candle (and not while one is open)."""
+    day_s = str(now.date())
+    try:
+        today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{RS_V4}", "select": "info"})
+        live = db.select("index_ideas", {"status": "in.(pending,open)", "key": f"like.*|{RS_V4}", "select": "mode,symbol"})
+    except Exception:  # noqa: BLE001
+        today, live = [], []
+    seen = {(r.get("info") or {}).get("card_key") for r in today}
+    busy_swing = {r["symbol"] for r in live if r["mode"] == "swing"}
+    rows = []
+    for c in cards:
+        if c.get("verdict") not in VERDICTS:
+            c["logged"] = False
+            continue
+        ck = f"{day_s}|{c['mode']}|{c['symbol']}|{c['kind']}" + (f"|{c['setup_candle']}" if c["mode"] == "swing" else "")
+        if ck in seen or (c["mode"] == "swing" and c["symbol"] in busy_swing):
+            c["logged"], c["note"] = False, "already in the record"
+            continue
+        seen.add(ck)
+        if c["mode"] == "swing":
+            busy_swing.add(c["symbol"])
+        rules = {**c["rules"], "time_exit": idx_record.time_exit(c["mode"], now.date(), date.fromisoformat(c["expiry"]))}
+        rows.append({
+            "key": f"{day_s}|{c['mode']}|{c['symbol']}|{c['strategy']}|{c['bias']}|{ts[11:16]}|{RS_V4}",
+            "day": day_s, "mode": c["mode"], "symbol": c["symbol"], "strategy": c["strategy"], "name": c["name"],
+            "bias": c["bias"], "score": c["score"], "strength": c["strength"], "logged_ts": ts, "status": "pending",
+            "lot_size": lots.get(c["symbol"]) or config.LOT_SIZE_FALLBACK.get(c["symbol"]),
+            "legs": [{k: l[k] for k in ("action", "type", "strike", "expiry", "ltp", "basis", "qty") if l.get(k) is not None}
+                     for l in c["legs"]],
+            "rules": rules,
+            "info": {"ruleset": RS_V4, "verdict": c["verdict"], "comment": c.get("comment"), "model": model, "card_key": ck,
+                     "top_rank": c["rank"], "kind": c["kind"], "regime": c["regime"], "premium": c["premium"], "vol": c["vol"],
+                     "gamma": c["gamma"], "spot": c["spot"], "expiry": c["expiry"], "net": c["net"], "net_kind": c["net_kind"],
+                     "max_loss": c["max_loss"], "max_profit": c["max_profit"]},
+            "hedges": [],
+        })
+        c["logged"], c["note"] = True, ("auto-logged as an AI pick" if c["verdict"] == "Agree"
+                                        else f"logged for comparison (AI: {c['verdict']})")
     if rows:
         db.insert_new("index_ideas", rows, "key")
 
@@ -734,7 +681,8 @@ def main():
         return
     oc = get_doc(db, "option_chains") or {}
     gch = chains_with_greeks(oc, ss, now)
-    inp = build_input(db, now, ss, oc, gch)
+    cards = v4_cards(ss)
+    inp = build_input(db, now, ss, oc, gch, cards)
     prompt = SCHEMA + "\n\nDATA:\n" + json.dumps(inp, ensure_ascii=False, separators=(",", ":"), default=str)
     print(f"Prompt: {len(prompt):,} characters (~{len(prompt) // 4:,} tokens)")
     try:
@@ -769,22 +717,32 @@ def main():
         else:
             it["rejected"] = why
         ideas.append(it)
-    res = scrub(res, allowed, removed)
+    res = scrub(res, allowed, removed, TEXT_KEYS)
     for it in ideas:
         for k in ("why", "risks", "entry_note"):
             it[k] = clean_text(it.get(k), allowed, removed)
     ok = [it for it in ideas if it.get("checked")]
+    comments = {x.get("id"): x for x in res.get("v4_comments") or [] if isinstance(x, dict)}
+    for c in cards:
+        x = comments.get(c["id"]) or {}
+        c["verdict"] = x.get("verdict") if x.get("verdict") in VERDICTS else None
+        c["comment"] = x.get("comment")
+    ts_log = snap[:16] if snap else now.strftime("%Y-%m-%dT%H:%M")
     if a.dry:
         for it in ok:
             it["logged"], it["note"] = False, "dry run: not logged"
+        for c in cards:
+            c["logged"], c["note"] = False, "dry run: not logged"
     else:
-        log_ai(db, ok, now, snap[:16] if snap else now.strftime("%Y-%m-%dT%H:%M"), lots, model)
+        log_ai(db, ok, now, ts_log, lots, model)
+        log_v4(db, cards, now, ts_log, lots, model)
     removed = list(dict.fromkeys(removed))
     out.update({"hour_key": hour_key, "model": model, "market": res.get("market"), "indices": res.get("indices"),
-                "ideas": ideas, "best": res.get("best"), "lessons": res.get("lessons"), "removed": removed,
+                "ideas": ideas, "v4_cards": cards, "best": res.get("best"), "lessons": res.get("lessons"), "removed": removed,
                 "inputs": {"prompt_chars": len(prompt), "his_trades": len(inp["his_index_trades"]),
                            "ai_past": len(inp["your_past_ai_ideas"])}})
     db.put_doc(DOC, out)
+    print("v4 Top 5 verdicts: " + ", ".join(f"#{c['rank']} {c['symbol']} {c.get('verdict')}" for c in cards))
     print(f"AI View saved ({model}): {len(ideas)} idea(s), {len(ok)} passed the checks; "
           f"{len(removed)} sentence(s) dropped for numbers not in the data")
     for it in ideas:
