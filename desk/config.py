@@ -188,6 +188,7 @@ V4_TRAIL_AT_R = 1.0              # swing profit protection (his choice, 8 Dec 20
 V4_915_MIN_CANDLES = 4           # breakout on the 09:15 hourly candle (his rule, 8 Dec 2026): never traded as it is. From
 V4_915_RANGE_ADR = 0.5           # 10:15, 4+ completed 15-min candles close beyond the 09:15 candle's middle within a range of
 V4_915_UNTIL = "14:00"           # 0.5x ADR, then a 15-min close beyond that range (by 14:00) with futures OI build-up and PCR
+V4_915_FO_EXEMPT = ("MIDCPNIFTY",)  # no F&O check for these (his call, 8 Dec 2026: MIDCPNIFTY is less sensitive to F&O data)
 V4_915_FRESH_MIN = 30            # in the trade's direction; stop beyond the 15-min range. Backtest: 09:15-candle breakouts
                                  # 10 trades in 3 years, 20% won, -0.51R (later candles 405, +0.27R)
 V4_BASE_N = 20                    # swing: base = the last 20 completed hourly candles (10 lost money after costs)

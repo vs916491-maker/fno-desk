@@ -124,16 +124,20 @@ def confirm_915(s: dict, m15: pd.DataFrame | None, now: datetime, spot: float | 
                 "risk": round(risk, 2), "reward": round(reward, 2), "cons": [round(clo, 2), round(ch, 2)],
                 "trigger_ts": row.name.strftime("%Y-%m-%dT%H:%M")})
     fo = fo or {}
+    if fo.get("exempt"):                     # V4_915_FO_EXEMPT: price confirmation only
+        fo = {"exempt": True}
     oi_ok = None if fo.get("oi_now") is None else (fo["oi_now"] > fo["oi_open"] and (fo["px_now"] - fo["px_open"]) * side > 0)
     pcr_ok = None if fo.get("pcr_now") is None else (fo["pcr_now"] - fo["pcr_open"]) * side > 0
     fo_txt = (f"futures OI {fo['oi_open']:,.0f}→{fo['oi_now']:,.0f}, price {fo['px_open']:,.0f}→{fo['px_now']:,.0f}" if oi_ok is not None
               else "no futures OI") + (f"; PCR {fo['pcr_open']:.2f}→{fo['pcr_now']:.2f}" if pcr_ok is not None else "; no PCR")
+    if fo.get("exempt"):
+        fo_txt = "F&O check not used for this index"
     note = (head + f"held above the middle {mid:,.0f}" if side > 0 else head + f"held below the middle {mid:,.0f}") + \
         (f", 15-min range {clo:,.0f}–{ch:,.0f}, broken at {row.name:%H:%M}; {fo_txt}. Stop {stop:,.0f}, target {target:,.0f}.")
     out["fo"] = {"oi_ok": oi_ok, "pcr_ok": pcr_ok}
     if age > config.V4_915_FRESH_MIN:
         out.update(state="stale", note=note + f" Signal is {age:.0f} min old: too late to enter.")
-    elif oi_ok is False or pcr_ok is not True:
+    elif not fo.get("exempt") and (oi_ok is False or pcr_ok is not True):
         out.update(state="fo_wait", note=note + " F&O data does not confirm (needs futures build-up and PCR in the trade's direction).")
     elif risk <= 0:
         out.update(state="failed", note=note + " Spot is already back beyond the stop.")
