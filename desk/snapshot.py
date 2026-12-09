@@ -385,6 +385,7 @@ def main() -> int:
     dash = {"ts": ts, "cards": cards, "vix": vix, "trend": trend, "trends": trends, "warnings": warnings,
             "charts": charts, "problems": problems}
     db.put_doc("index_dashboard", dash)
+    saved_problems = len(problems)
     db.put_doc("swing_signals", {"ts": ts, "engine": "regime-v4", "signals": signals, "views": views,
                                  "lot_sizes": lots})
     db.put_doc("option_chains", {"ts": ts, "chains": option_chains,
@@ -397,6 +398,7 @@ def main() -> int:
     rec = {}
     try:
         rec = idx_record.update_ideas(db, mk, spots, t, vix_last, hourly)
+        problems.extend(f"index track record: {e}" for e in rec.pop("errors", []))
         rec["logged"] = idx_record.log_ideas(db, [v for m in views.values() for v in m.values()], lots, ts, day_s)
     except Exception as exc:  # noqa: BLE001
         problems.append(f"index track record (run supabase/013_index_greeks.sql once): {type(exc).__name__}: {exc}"[:240])
@@ -406,6 +408,8 @@ def main() -> int:
         db.put_doc("index_trade_marks", {"ts": t.strftime("%Y-%m-%dT%H:%M"), "marks": marks})
     except Exception as exc:  # noqa: BLE001
         problems.append(f"my index trades (run supabase/013_index_greeks.sql once): {type(exc).__name__}: {exc}"[:240])
+    if len(problems) > saved_problems:               # 9 Dec 2026: track-record errors were never shown (dashboard saved before)
+        db.put_doc("index_dashboard", dash)
 
     # log swing setups the moment they form (and when they drop back to no trade)
     try:

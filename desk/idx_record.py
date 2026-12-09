@@ -193,85 +193,98 @@ def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
 
 def update_ideas(db, mk: Marker, spots: dict, now: datetime, vix: float | None = None, hourly: dict | None = None) -> dict:
     """Fill pending ideas, mark open ones, close by their rules (swing: trailing stop, see trail_stop). Returns counts."""
-    out = {"filled": 0, "void": 0, "closed": 0, "open": 0}
+    out = {"filled": 0, "void": 0, "closed": 0, "open": 0, "errors": []}
     rows = db.select("index_ideas", {"status": "in.(pending,open)"})
     ts = now.strftime("%Y-%m-%dT%H:%M:00")
     hm = now.strftime("%H:%M")
     for r in rows:
-        sym, legs = r["symbol"], r["legs"] or []
-        lot = float(r.get("lot_size") or config.LOT_SIZE_FALLBACK.get(sym, 1))
-        exp0 = str(legs[0]["expiry"]) if legs else None
-        hedge_px = mk.fwd(sym, exp0) if exp0 else None
-        vals: dict = {}
-        if r["status"] == "pending":
-            if str(r["logged_ts"])[:16] >= ts[:16]:
-                continue                                   # logged in this very run
-            fills = [mk.leg(sym, l) for l in legs]
-            if any(f is None for f in fills):
-                db.update("index_ideas", {"id": f"eq.{r['id']}"}, {"status": "void", "exit_reason": "no price to fill", "exit_ts": ts})
-                out["void"] += 1
-                continue
-            for l, f in zip(legs, fills):
-                l["entry"] = f["ltp"]
-            net = sum(_sign(l) * float(l.get("qty") or 1) * l["entry"] for l in legs if l["type"] != "FUT")
-            vals.update({"status": "open", "entry_ts": ts, "legs": legs, "entry_net": round(net, 2),
-                         "entry_spot": spots.get(sym)})
-            r.update(vals)
-            out["filled"] += 1
-        pnl, delta, _ = _value(sym, legs, r.get("hedges"), mk, hedge_px)
-        if pnl is None:
-            if vals:
-                db.update("index_ideas", {"id": f"eq.{r['id']}"}, vals)
-            continue
-        rules = r.get("rules") or {}
-        hedges = r.get("hedges") or []
-        if rules.get("delta_hedge") and hedge_px and delta is not None and abs(delta) > config.DH_BAND:
-            hedges.append({"ts": ts, "qty": round(-delta, 3), "price": round(hedge_px, 2)})
-            vals["hedges"] = hedges
-        inr = pnl * lot
-        mfe = max(float(r.get("mfe_inr") or 0), inr)
-        mae = min(float(r.get("mae_inr") or 0), inr)
-        vals.update({"last_pnl_inr": round(inr, 2), "last_ts": ts, "mfe_inr": round(mfe, 2), "mae_inr": round(mae, 2),
-                     "legs": legs})
-        reason = None
-        sp = spots.get(sym)
-        if rules.get("spot_stop") and sp:
-            up = rules["spot_target"] > rules["spot_stop"]
-            if (up and sp <= rules["spot_stop"]) or (not up and sp >= rules["spot_stop"]):
-                reason = "trail" if rules.get("trail") else "stop"
-            elif (up and sp >= rules["spot_target"]) or (not up and sp <= rules["spot_target"]):
-                reason = "target"
-            elif rules.get("pnl_target") and rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
-                reason = "target"                          # swing option buying: premium doubled
-        else:
-            if rules.get("stop_pnl") is not None and pnl <= rules["stop_pnl"]:
-                reason = "stop"
-            elif rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
-                reason = "target"
-        # short strangle (v4): close when the day stops being a range day
-        band = rules.get("exit_band")
-        if not reason and band and sp and not (band[0] <= sp <= band[1]):
-            reason = "regime"
-        if not reason and rules.get("exit_vix") and vix and vix >= rules["exit_vix"]:
-            reason = "regime"
-        if not reason and rules.get("time_exit") and ts[:16] >= str(rules["time_exit"])[:16]:
-            reason = "time"
-        if not reason and exp0 and now.date() >= date.fromisoformat(exp0[:10]) and hm >= "15:15":
-            reason = "expiry"
-        if not reason and r["mode"] == "swing" and rules.get("spot_stop") and sp:
-            if trail_stop(r, rules, sp, (hourly or {}).get(sym), now):
-                vals["rules"] = rules
-        if reason:
-            risk = abs(float(rules.get("stop_pnl") or 0)) or None
-            chg = costs.idea_charges(legs, vals.get("hedges", hedges), lot, hedge_px)
-            vals.update({"status": "closed", "exit_ts": ts, "exit_reason": reason, "pnl_pts": round(pnl, 2),
-                         "pnl_inr": round(inr, 2), "r_mult": round(pnl / risk, 2) if risk else None, "exit_spot": sp,
-                         "info": {**(r.get("info") or {}), "cost_inr": chg, "net_inr": round(inr - chg, 2)}})
-            out["closed"] += 1
-        else:
-            out["open"] += 1
-        db.update("index_ideas", {"id": f"eq.{r['id']}"}, vals)
+        try:                    # 9 Dec 2026: one failing row (trail bug) used to stop every row after it
+            _update_one(db, r, mk, spots, now, ts, hm, vix, hourly, out)
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"idea {r.get('id')} {r.get('symbol')}: {type(exc).__name__}: {exc}"[:200])
     return out
+
+
+def _update_one(db, r: dict, mk: Marker, spots: dict, now: datetime, ts: str, hm: str, vix, hourly, out: dict) -> None:
+    """One pending / open idea: fill, mark, close by its rules."""
+    sym, legs = r["symbol"], r["legs"] or []
+    lot = float(r.get("lot_size") or config.LOT_SIZE_FALLBACK.get(sym, 1))
+    exp0 = str(legs[0]["expiry"]) if legs else None
+    hedge_px = mk.fwd(sym, exp0) if exp0 else None
+    vals: dict = {}
+    if r["status"] == "pending":
+        if str(r["logged_ts"])[:16] >= ts[:16]:
+            return                                     # logged in this very run
+        te = (r.get("rules") or {}).get("time_exit")
+        if te and ts[:16] >= str(te)[:16]:             # never fill an idea after its own time exit
+            db.update("index_ideas", {"id": f"eq.{r['id']}"}, {"status": "void", "exit_reason": "not filled before its time exit", "exit_ts": ts})
+            out["void"] += 1
+            return
+        fills = [mk.leg(sym, l) for l in legs]
+        if any(f is None for f in fills):
+            db.update("index_ideas", {"id": f"eq.{r['id']}"}, {"status": "void", "exit_reason": "no price to fill", "exit_ts": ts})
+            out["void"] += 1
+            return
+        for l, f in zip(legs, fills):
+            l["entry"] = f["ltp"]
+        net = sum(_sign(l) * float(l.get("qty") or 1) * l["entry"] for l in legs if l["type"] != "FUT")
+        vals.update({"status": "open", "entry_ts": ts, "legs": legs, "entry_net": round(net, 2),
+                     "entry_spot": spots.get(sym)})
+        r.update(vals)
+        out["filled"] += 1
+    pnl, delta, _ = _value(sym, legs, r.get("hedges"), mk, hedge_px)
+    if pnl is None:
+        if vals:
+            db.update("index_ideas", {"id": f"eq.{r['id']}"}, vals)
+        return
+    rules = r.get("rules") or {}
+    hedges = r.get("hedges") or []
+    if rules.get("delta_hedge") and hedge_px and delta is not None and abs(delta) > config.DH_BAND:
+        hedges.append({"ts": ts, "qty": round(-delta, 3), "price": round(hedge_px, 2)})
+        vals["hedges"] = hedges
+    inr = pnl * lot
+    mfe = max(float(r.get("mfe_inr") or 0), inr)
+    mae = min(float(r.get("mae_inr") or 0), inr)
+    vals.update({"last_pnl_inr": round(inr, 2), "last_ts": ts, "mfe_inr": round(mfe, 2), "mae_inr": round(mae, 2),
+                 "legs": legs})
+    reason = None
+    sp = spots.get(sym)
+    if rules.get("spot_stop") and sp:
+        up = rules["spot_target"] > rules["spot_stop"]
+        if (up and sp <= rules["spot_stop"]) or (not up and sp >= rules["spot_stop"]):
+            reason = "trail" if rules.get("trail") else "stop"
+        elif (up and sp >= rules["spot_target"]) or (not up and sp <= rules["spot_target"]):
+            reason = "target"
+        elif rules.get("pnl_target") and rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
+            reason = "target"                          # swing option buying: premium doubled
+    else:
+        if rules.get("stop_pnl") is not None and pnl <= rules["stop_pnl"]:
+            reason = "stop"
+        elif rules.get("target_pnl") is not None and pnl >= rules["target_pnl"]:
+            reason = "target"
+    # short strangle (v4): close when the day stops being a range day
+    band = rules.get("exit_band")
+    if not reason and band and sp and not (band[0] <= sp <= band[1]):
+        reason = "regime"
+    if not reason and rules.get("exit_vix") and vix and vix >= rules["exit_vix"]:
+        reason = "regime"
+    if not reason and rules.get("time_exit") and ts[:16] >= str(rules["time_exit"])[:16]:
+        reason = "time"
+    if not reason and exp0 and now.date() >= date.fromisoformat(exp0[:10]) and hm >= "15:15":
+        reason = "expiry"
+    if not reason and r["mode"] == "swing" and rules.get("spot_stop") and sp:
+        if trail_stop(r, rules, sp, (hourly or {}).get(sym), now):
+            vals["rules"] = rules
+    if reason:
+        risk = abs(float(rules.get("stop_pnl") or 0)) or None
+        chg = costs.idea_charges(legs, vals.get("hedges", hedges), lot, hedge_px)
+        vals.update({"status": "closed", "exit_ts": ts, "exit_reason": reason, "pnl_pts": round(pnl, 2),
+                     "pnl_inr": round(inr, 2), "r_mult": round(pnl / risk, 2) if risk else None, "exit_spot": sp,
+                     "info": {**(r.get("info") or {}), "cost_inr": chg, "net_inr": round(inr - chg, 2)}})
+        out["closed"] += 1
+    else:
+        out["open"] += 1
+    db.update("index_ideas", {"id": f"eq.{r['id']}"}, vals)
 
 
 def trail_stop(r: dict, rules: dict, sp: float, candles, now: datetime) -> bool:
@@ -291,13 +304,13 @@ def trail_stop(r: dict, rules: dict, sp: float, candles, now: datetime) -> bool:
     done = regime.completed_hourly(candles, now) if candles is not None else None
     after = done[done.index >= pd.Timestamp(str(r["entry_ts"])[:16])] if done is not None and not done.empty else None
     if after is not None and not after.empty:
-        best = max(best, float(after.high.max() if side > 0 else -after.low.min()))
+        best = max(best, float(after.High.max() if side > 0 else -after.Low.min()))
     changed = rules.get("best_spot") != round(best * side, 2)
     rules["best_spot"] = round(best * side, 2)
     if best - float(entry) * side < config.V4_TRAIL_AT_R * risk or after is None or after.empty:
         return changed
     last = after.iloc[-1]
-    new = float(last.low if side > 0 else last.high)
+    new = float(last.Low if side > 0 else last.High)
     if (new - float(rules["spot_stop"])) * side > 0:
         rules["spot_stop"], rules["trail"] = round(new, 2), True
         return True
