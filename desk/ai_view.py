@@ -17,6 +17,7 @@ No range selling of its own (no strangles, no iron condors): v4 already sells th
 more than it earned. Every view is kept in doc ai_views_<day>. The AI never changes the v4 rules, scores or ideas.
 
 Sentences whose numbers are not in the data sent are dropped (listed in `removed`), as on Global Macro Desk.
+Last backup when every Gemini model fails: NVIDIA Nemotron on OpenRouter (desk/openrouter.py, secret OPENROUTER_API_KEY).
 Doc `ai_view`. Needs repo secret GEMINI_API_KEY (free tier: Google may use the data sent to improve its products;
 his choice, 8 Dec 2026, includes his own index trades)."""
 
@@ -34,6 +35,7 @@ import numpy as np
 import pandas as pd
 from . import ai_plans, config, costs, greeks, idx_record, store, strategies
 from .ai_plans import AI_CHASE_MAX, AI_INTRADAY_PER_DAY, AI_MIN_CONF, RS_PLAN  # noqa: F401 (settings shown to the review)
+from . import openrouter
 from .gemini import BUSY, allowed_numbers, clean_text, gemini, pick_model, scrub
 from .sources import yahoo_chart
 
@@ -392,6 +394,12 @@ bearish one close_below under spot now. Structures:
  from the trigger, reachable today."""
 
 
+def good_answer(res) -> bool:
+    """The backup model must return the asked structure: a known view for at least 3 indices."""
+    ind = res.get("indices") if isinstance(res, dict) else None
+    return isinstance(ind, dict) and sum(isinstance(x, dict) and bool(x.get("view")) for x in ind.values()) >= 3
+
+
 def calendar_ok(v: dict) -> bool:
     """Same test as greekPref() in site/app.js."""
     return bool((v.get("term") or {}).get("ok") and (v.get("gamma") or {}).get("regime") == "range"
@@ -699,7 +707,7 @@ def main():
         return
     out = {"updated": now.strftime("%Y-%m-%dT%H:%M"), "snapshot": snap}
     key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not key and not a.answer:
+    if not key and not a.answer and not os.environ.get("OPENROUTER_API_KEY", "").strip():
         db.put_doc(DOC, {**old, "error": "GEMINI_API_KEY secret is not set in the fno-desk repo", "error_at": out["updated"]})
         print("GEMINI_API_KEY secret is not set")
         return
@@ -713,15 +721,30 @@ def main():
         if a.answer:
             res, model = json.loads(Path(a.answer).read_text()), "saved answer"
         else:
-            res, model = gemini(key, pick_model(key), prompt, SYSTEM, time.time() + 9 * 60)
+            or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+            try:
+                if not key:
+                    raise RuntimeError("GEMINI_API_KEY secret is not set")
+                res, model = gemini(key, pick_model(key), prompt, SYSTEM, time.time() + (7 if or_key else 9) * 60)
+            except Exception as ge:  # noqa: BLE001
+                if not or_key:
+                    raise
+                print("Every Gemini model failed: trying the OpenRouter backup (without his trades)")
+                safe = {k: v for k, v in inp.items() if k not in openrouter.PRIVATE_KEYS}
+                sp = SCHEMA + "\n\nDATA:\n" + json.dumps(safe, ensure_ascii=False, separators=(",", ":"), default=str)
+                try:
+                    res, model = openrouter.ask(or_key, sp, SYSTEM, time.time() + 170, good_answer)
+                except Exception as oe:  # noqa: BLE001
+                    raise RuntimeError(f"{ge} | {oe}") from oe
+                inp = safe                               # the number check uses only what this model was sent
     except Exception as e:  # noqa: BLE001
-        msg = f"Gemini did not answer: {e}"
+        msg = f"The AI did not answer: {e}"
         # keep the last good view; hour_key is not updated, so the next snapshot (:45) tries again
         db.put_doc(DOC, {**old, "error": msg[:900], "error_at": out["updated"], "stale": True})
         print(msg)
         errs = [x for x in str(e).split(" | ") if "HTTP 404" not in x]
         if errs and all(BUSY in x for x in errs):
-            print("::warning::Gemini busy or out of quota on every model; last good AI View kept, next snapshot retries")
+            print("::warning::AI busy or out of quota on every model; last good AI View kept, next snapshot retries")
             return
         raise SystemExit(1)
     removed: list[str] = []
@@ -764,11 +787,11 @@ def main():
         log_v4(db, cards, now, ts_log, lots, model)
         # replaces the last hour's plans that have not triggered yet
         db.put_doc("ai_plans", {"day": str(now.date()), "snapshot": ts_log, "made": out["updated"], "model": model, "plans": plans})
-        ai_plans.add_calls(db, res.get("indices"), ss, now)
+        ai_plans.add_calls(db, res.get("indices"), ss, now, model)
     removed = list(dict.fromkeys(removed))
     out.update({"hour_key": hour_key, "model": model, "market": res.get("market"), "indices": res.get("indices"),
                 "plans": plans, "v4_cards": cards, "lessons": res.get("lessons"), "removed": removed,
-                "inputs": {"prompt_chars": len(prompt), "his_trades": len(inp["his_index_trades"]),
+                "inputs": {"prompt_chars": len(prompt), "his_trades": len(inp.get("his_index_trades") or []),
                            "ai_past": len(inp["your_past_plans"])}})
     db.put_doc(DOC, out)
     if live and not a.dry:                     # every hourly view of the day is kept

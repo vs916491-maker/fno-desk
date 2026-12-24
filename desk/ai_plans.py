@@ -115,7 +115,7 @@ def expected_move(spot: float, iv: float | None, now: datetime) -> float | None:
     return spot * iv / 100 * math.sqrt(left / 375 / config.TRADING_DAYS) if iv and left > 0 else None
 
 
-def add_calls(db, res_indices: dict, ss: dict, now: datetime) -> int:
+def add_calls(db, res_indices: dict, ss: dict, now: datetime, model: str | None = None) -> int:
     doc = _doc(db, "ai_calls")
     calls = list(doc.get("calls") or [])
     ts = now.strftime("%Y-%m-%dT%H:%M")
@@ -128,7 +128,7 @@ def add_calls(db, res_indices: dict, ss: dict, now: datetime) -> int:
             continue
         em = expected_move(float(v["spot"]), (v.get("vol") or {}).get("atm_iv"), now)
         calls.append({"ts": ts, "symbol": sym, "view": x["view"], "confidence": x.get("confidence"), "spot": round(float(v["spot"]), 2),
-                      "em": round(em, 1) if em else None, "score": v.get("score"), "strategy": x.get("strategy")})
+                      "em": round(em, 1) if em else None, "score": v.get("score"), "strategy": x.get("strategy"), "model": model})
         n += 1
     if n:
         db.put_doc("ai_calls", {"calls": calls[-CALLS_KEEP:]})
