@@ -825,8 +825,8 @@ function wallEvents(rows) {
 }
 /* Greeks reading (24 Dec 2026, his decision: no trade ideas on the index tab, only a short view of what the Greeks
    prefer). One line of preference (selling, buying, defined risk, or stay out) with the readings behind it: premium
-   (IV vs 10-day realised, VIX rank), IV trend, gamma walls, and the direction score as a weak lean. No strikes, no
-   entries, nothing logged. Intraday view of the index's main chain; on the Option chain tab the view of the chosen
+   (IV vs 10-day realised, VIX rank), IV trend, gamma walls, and the direction score as a weak lean. An arrow names the
+   type of trade that fits (Short Strangle, Long Future + Put, Long Call ...); no strikes, no entries, nothing logged. Intraday view of the index's main chain; on the Option chain tab the view of the chosen
    expiry. His rules: no naked buying on rich premium, no buying without a breakout or an IV / VIX rise. */
 const PREMIUM_WORD = { rich: "Rich", normal: "Normal", low: "Very low" };
 const GAMMA_WORD = { range: "Pinned in a range", breakout_up: "Breakout up", breakout_down: "Breakout down", open: "Open" };
@@ -844,27 +844,33 @@ function greekPref(v) {
   const flipped = v.mode === "intraday" && (v.regime || {}).state === "flip";
   const walls = isNum(v.gamma.put_wall) && isNum(v.gamma.call_wall) ? `${fmt0(v.gamma.put_wall)}–${fmt0(v.gamma.call_wall)}` : "the gamma walls";
   const moving = brk || iv === "expanding";
+  // the structure behind the arrow (24 Dec 2026, his request): the type of trade only, no strikes, entries or targets
+  const weekly = ["NIFTY", "SENSEX"].includes(v.symbol) && v.dte <= 7;      // monthly chains: a strangle has not paid there
+  const buyOpt = side > 0 ? "Long Call" : "Long Put", futHedge = side > 0 ? "Long Future + Put" : "Short Future + Call";
+  const onBreak = isNum(v.gamma.put_wall) && isNum(v.gamma.call_wall)
+    ? `No trade now (above ${fmt0(v.gamma.call_wall)}: Long Call · below ${fmt0(v.gamma.put_wall)}: Long Put)` : "No trade now";
+  const sell = weekly ? "Short Strangle" : side ? (side > 0 ? "Bull Put Spread" : "Bear Call Spread") : "No trade yet (credit spread once a side is clear)";
   const cause = brk ? "spot has broken a gamma wall" : "IV or India VIX is rising";
-  if (moving && (prem === "rich" || iv === "contracting")) return { short: "Defined risk only", label: `Defined risk only${word ? `, ${word}` : ""}`, cls: "muted",
+  if (moving && (prem === "rich" || iv === "contracting")) return { short: "Defined risk only", label: `Defined risk only${word ? `, ${word}` : ""}`, trade: side ? futHedge : "No trade yet (no clear side)", cls: "muted",
     why: `${prem === "rich" ? "Premium is rich" : "IV is falling"} but ${cause}: naked selling can be run over, and naked buying ${prem === "rich" ? "is expensive" : "loses as IV falls"}. Spreads or futures with a hedge fit better.`,
     watch: "Selling fits again once IV stops rising and spot settles inside the walls." };
-  if (moving && side) return { short: `Option buying, ${word}`, label: `Option buying, ${word}`, cls: side > 0 ? "pos" : "neg",
+  if (moving && side) return { short: `Option buying, ${word}`, label: `Option buying, ${word}`, trade: brk ? `${futHedge} or ${buyOpt}` : buyOpt, cls: side > 0 ? "pos" : "neg",
     why: `Premium is ${prem === "low" ? "very low" : "not expensive"} and ${cause}, so a move can outrun time decay.`,
     watch: "This ends if IV starts falling or spot comes back inside the walls: time decay then works against the buyer." };
-  if (moving) return { short: "Wait for direction", label: "Wait for direction", cls: "muted",
+  if (moving) return { short: "Wait for direction", label: "Wait for direction", trade: onBreak, cls: "muted",
     why: `A bigger move is possible (${cause}), but price and positions do not agree on a side. Not a time to sell.`, watch: `A clear break of ${walls} would give the side.` };
-  if (prem === "low") return { short: "Stay light", label: "Stay light", cls: "muted",
+  if (prem === "low") return { short: "Stay light", label: "Stay light", trade: onBreak, cls: "muted",
     why: `Premium is very low, so selling pays too little for the risk; IV is ${iv === "contracting" ? "falling" : "not rising"} and no wall has broken, so buying loses to time decay.`,
     watch: `Buying becomes better on a break of ${walls} or rising IV; selling only when premium recovers.` };
-  if (flipped) return { short: "Wait", label: "Wait", cls: "muted", why: "The index has already left its range or VIX has spiked today, so selling premium is late, and the Greeks show no fresh move to buy.",
+  if (flipped) return { short: "Wait", label: "Wait", trade: "No trade now", cls: "muted", why: "The index has already left its range or VIX has spiked today, so selling premium is late, and the Greeks show no fresh move to buy.",
     watch: `Look again if spot settles inside ${walls} on the next day.` };
-  const hedge = v.dte > 7 ? " with a hedge (monthly options decay slowly in a day)" : "";
-  if (prem === "rich") return { short: "Option selling", label: `Option selling${hedge}`, cls: "pos",
+  const hedge = weekly ? "" : " with a hedge";
+  if (prem === "rich") return { short: "Option selling", label: `Option selling${hedge}`, trade: sell, cls: "pos",
     why: `Premium is rich, IV is ${iv === "contracting" ? "falling" : "steady"} and ${g === "range" ? "spot is pinned between the walls" : "no wall has broken"}: time decay favours the seller.`,
     watch: `This ends on a break of ${walls} or rising IV / VIX.` };
-  if (g === "range") return { short: "Light option selling", label: `Light option selling${hedge}`, cls: "pos",
+  if (g === "range") return { short: "Light option selling", label: `Light option selling${hedge}`, trade: weekly ? "Short Strangle, wider strikes" : sell, cls: "pos",
     why: "Spot is pinned between the walls and IV is not rising, but premium is only normal: keep it small and further out.", watch: `This ends on a break of ${walls} or rising IV / VIX.` };
-  return { short: "No clear edge", label: "No clear edge", cls: "muted", why: "Premium is normal, IV is not rising and spot is not pinned: neither buyer nor seller is favoured.",
+  return { short: "No clear edge", label: "No clear edge", trade: onBreak, cls: "muted", why: "Premium is normal, IV is not rising and spot is not pinned: neither buyer nor seller is favoured.",
     watch: `A break of ${walls} or rising IV favours buying; richer premium favours selling.` };
 }
 function greeksRead(sym, expiry, sig, chains = null) {
@@ -876,7 +882,8 @@ function greeksRead(sym, expiry, sig, chains = null) {
   const p = greekPref(v), vol = v.vol || {}, gm = v.gamma || {}, prem = v.premium || {};
   const lean = v.direction === "LONG" ? "Bullish" : v.direction === "SHORT" ? "Bearish" : "Neutral";
   return h("div", { class: "panel read-box" }, head,
-    h("div", { class: "read-pick" }, h("span", { class: "read-label" }, "Preferred"), h("b", { class: p.cls, style: "font-size:18px" }, p.label),
+    h("div", { class: "read-pick" }, h("span", { class: "read-label" }, "Preferred"), h("div", { style: "display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline" }, h("b", { class: p.cls, style: "font-size:18px" }, p.label),
+        p.trade ? h("b", { class: /^No trade/.test(p.trade) ? "muted" : p.cls, style: "font-size:18px" }, `→ ${p.trade}`) : null),
       h("div", { class: "note" }, p.why), p.watch ? h("div", { class: "note" }, h("b", { style: "display:inline;font-size:inherit" }, "What changes it: "), p.watch) : null),
     h("div", { class: "stats", style: "margin-top:12px" },
       stat("Premium", PREMIUM_WORD[prem.level] || "–", prem.note || "", "txt"),
@@ -884,7 +891,7 @@ function greeksRead(sym, expiry, sig, chains = null) {
       stat("Gamma", GAMMA_WORD[gm.regime] || "–", `Put wall ${fmt0(gm.put_wall)} · call wall ${fmt0(gm.call_wall)}`, "txt"),
       stat("Put skew (25Δ)", isNum(v.rr25) ? `${v.rr25 >= 0 ? "+" : ""}${v.rr25.toFixed(2)}` : "–", "Put IV − call IV; higher = more demand for protection"),
       stat("Lean", lean, `Score ${isNum(v.score) ? `${v.score >= 0 ? "+" : ""}${v.score}` : "–"} of ±100; weak guide`, "txt")),
-    h("p", { class: "note", style: "margin:8px 0 0" }, "A reading of option prices and positions, not a trade idea. How it is decided is in the Readme."));
+    h("p", { class: "note", style: "margin:8px 0 0" }, "The arrow names the type of trade that fits this reading; strikes, stop and timing are yours. Not tested as a rule. How it is decided is in the Readme."));
 }
 
 function greeksTrend(sym, expiry, rows, err, read) {
@@ -1720,6 +1727,7 @@ function viewReadme(app) {
         ["Very low (IV < 0.9× realised, or VIX rank < 25)", "Stay light: too little premium to sell, no move to buy", "Option buying on the side of the move; no clear side: wait"],
       ]),
       list([
+        "The arrow names the type of trade. Selling: Short Strangle on weekly options (NIFTY / SENSEX); on monthly options a Bull Put or Bear Call Spread on the side of the lean, and nothing while the lean is neutral. Buying: Long Call or Long Put; after a wall break also Long Future + Put (or Short Future + Call). Defined risk only: the hedged future. When nothing fits it says No trade now, with the wall levels that would change it.",
         "If the index has already left its range or VIX has spiked today, selling becomes Wait. The side comes from the broken wall, else from the direction score. The score has been right only about half the time, so read it as a weak lean.",
         "It uses the intraday view of the main chain (weekly for NIFTY and SENSEX, monthly for the other three). The same box is on the Option chain tab for the expiries the desk reads. It has not been tested as a trading rule, and nothing is logged from it.",
         "The Index Track Record tab was removed the same day. Its trades stay in the database, and the v4 rules below keep running in the background because the AI View rates them. Your own index trades are entered by hand in My Index Trades.",
