@@ -875,25 +875,42 @@ function greekPref(v) {
 /* The AI's own view of the index, beside the Greeks' preference (24 Dec 2026, his request; the AI View tab is gone).
    Gemini, hourly 9:30 am - 2:30 pm (desk/ai_view.py, doc ai_view -> indices[sym]); it does not see the Greeks'
    preference, so it is a second opinion. The hit rate is its hourly calls scored at 3:15 pm (doc ai_calls). */
-const AI_VIEW_CLS = { Bullish: "pos", Bearish: "neg" };
-const AI_STRAT_CLS = { "Bull Put Spread": "pos", "Long Call": "pos", "Long Future + Put": "pos", "Short Strangle": "pos",
-  "Bear Call Spread": "neg", "Long Put": "neg", "Short Future + Call": "neg" };
+/* Colours of the two boxes (24 Dec 2026, his request): green = bullish, red = bearish, blue = selling / range (no side),
+   amber = wait. The words always say the same thing; colour only helps to see it faster. */
+const AI_VIEW_TONE = { Bullish: "up", Bearish: "down", Range: "flat" };
+function tradeTone(t) {
+  if (!t || /^No trade/.test(t)) return "wait";
+  if (/^(Long Call|Long Future|Bull)/.test(t)) return "up";
+  if (/^(Long Put|Short Future|Bear)/.test(t)) return "down";
+  return /Strangle/.test(t) ? "flat" : "wait";
+}
+function pickBox(tone, badge, label, sub, headline, headTone, trade, ...rest) {
+  const lv = /^No trade now \(above ([\d,.]+): Long Call · below ([\d,.]+): Long Put\)$/.exec(trade || "");   // greekPref's onBreak
+  return h("div", { class: `gx-box tone-${tone}` },
+    h("div", { class: "gx-top" }, h("span", { class: `gx-badge${badge === "AI" ? " ai" : ""}`, "aria-hidden": "true" }, badge), h("span", { class: "read-label" }, label), sub ? h("span", { class: "gx-time" }, sub) : null),
+    h("div", { class: "gx-line" }, h("b", { class: `gx-head tone-${headTone}` }, headline),
+      trade ? h("span", { class: `gx-pill tone-${tradeTone(trade)}` }, `→ ${lv ? "No trade now" : trade}`) : null,
+      lv ? [h("span", { class: "gx-chip tone-up" }, `▲ above ${lv[1]}: Long Call`), h("span", { class: "gx-chip tone-down" }, `▼ below ${lv[2]}: Long Put`)] : null), ...rest);
+}
+function gxTile(tone, k, v, d, extra) {
+  return h("div", { class: `gx-tile tone-${tone}` }, h("div", { class: "k" }, k), h("div", { class: "v" }, v), extra || null, d ? h("div", { class: "d" }, d) : null);
+}
+function leanBar(score) {      // -100 .. +100, filled from the middle
+  if (!isNum(score)) return null;
+  const w = Math.min(50, Math.abs(score) / 2);
+  return h("div", { class: "gx-lean", "aria-hidden": "true" }, h("i", { style: `width:${w}%;left:${score >= 0 ? 50 : 50 - w}%` }));
+}
 function aiBox(sym, ai, callDoc) {
   const x = ((ai || {}).indices || {})[sym];
-  const wrap = (...k) => h("div", { class: "read-pick", style: "flex:1 1 280px" }, ...k);
-  const label = (t) => h("span", { class: "read-label" }, "AI view", t ? ` · ${t}` : "");
-  if (!x) return wrap(label(), h("b", { class: "muted" }, "No AI view yet"), h("div", { class: "note" }, "It comes every hour from 9:30 am to 2:30 pm on market days."));
+  if (!x) return pickBox("wait", "AI", "AI view", null, "No AI view yet", "wait", null, h("div", { class: "gx-why" }, "It comes every hour from 9:30 am to 2:30 pm on market days."));
   const scored = ((callDoc || {}).calls || []).filter((c) => c.symbol === sym && (c.right === true || c.right === false));
   const ok = scored.filter((c) => c.right).length;
-  return wrap(label(when(ai.updated)),
-    h("div", { style: "display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline" },
-      h("b", { class: AI_VIEW_CLS[x.view] || "muted", style: "font-size:18px" }, x.view || "–"),
-      x.strategy ? h("b", { class: AI_STRAT_CLS[x.strategy] || "muted", style: "font-size:18px" }, `→ ${x.strategy}`) : null),
-    x.strategy_when ? h("div", { class: "note" }, h("b", { style: "display:inline;font-size:inherit" }, "When: "), x.strategy_when) : null,
-    h("div", { class: "note" }, x.strategy_note || x.strategy_why || x.why || "–"),
-    h("div", { class: "note muted" }, [isNum(x.confidence) ? `Confidence ${x.confidence}/100` : null,
-      scored.length ? `past calls right ${ok} of ${scored.length} (50% = a coin)` : "no scored calls yet"].filter(Boolean).join(" · ")),
-    ai.error ? h("div", { class: "note muted" }, `Gemini did not answer at ${when(ai.error_at)}; this is the last good view.`) : null);
+  return pickBox(x.strategy ? tradeTone(x.strategy) : AI_VIEW_TONE[x.view] || "wait", "AI", "AI view", when(ai.updated), x.view || "–", AI_VIEW_TONE[x.view] || "wait", x.strategy,
+    h("div", { class: "gx-why" }, x.strategy_note || x.strategy_why || x.why || "–"),
+    x.strategy_when ? h("div", { class: "gx-watch" }, h("strong", null, "When: "), x.strategy_when) : null,
+    isNum(x.confidence) ? h("div", { class: "gx-conf" }, h("span", null, "Confidence"), h("span", { class: "gx-track" }, h("i", { style: `width:${Math.max(0, Math.min(100, x.confidence))}%` })), h("strong", null, `${x.confidence}/100`)) : null,
+    h("div", { class: "note" }, scored.length ? `Past calls right: ${ok} of ${scored.length} (50% = a coin)` : "No scored calls yet"),
+    ai.error ? h("div", { class: "note" }, `Gemini did not answer at ${when(ai.error_at)}; this is the last good view.`) : null);
 }
 function greeksRead(sym, expiry, sig, chains = null, aiEl = null) {
   const v = viewFor(sig, sym, expiry), own = viewFor(sig, sym);
@@ -904,16 +921,16 @@ function greeksRead(sym, expiry, sig, chains = null, aiEl = null) {
   const p = greekPref(v), vol = v.vol || {}, gm = v.gamma || {}, prem = v.premium || {};
   const lean = v.direction === "LONG" ? "Bullish" : v.direction === "SHORT" ? "Bearish" : "Neutral";
   return h("div", { class: "panel read-box" }, head,
-    h("div", { style: "display:flex;flex-wrap:wrap;gap:10px" }, h("div", { class: "read-pick", style: "flex:2 1 380px" }, h("span", { class: "read-label" }, "Preferred"), h("div", { style: "display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline" }, h("b", { class: p.cls, style: "font-size:18px" }, p.label),
-        p.trade ? h("b", { class: /^No trade/.test(p.trade) ? "muted" : p.cls, style: "font-size:18px" }, `→ ${p.trade}`) : null),
-      h("div", { class: "note" }, p.why), p.watch ? h("div", { class: "note" }, h("b", { style: "display:inline;font-size:inherit" }, "What changes it: "), p.watch) : null), aiEl),
-    h("div", { class: "stats", style: "margin-top:12px" },
-      stat("Premium", PREMIUM_WORD[prem.level] || "–", prem.note || "", "txt"),
-      stat("IV trend", IV_WORD[vol.trend] || "–", `ATM IV ${isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–"} · VIX ${isNum(vol.vix) ? vol.vix.toFixed(2) : "–"}${isNum(vol.vix_pct) ? ` (${pct(vol.vix_pct)})` : ""}`, "txt"),
-      stat("Gamma", GAMMA_WORD[gm.regime] || "–", `Put wall ${fmt0(gm.put_wall)} · call wall ${fmt0(gm.call_wall)}`, "txt"),
-      stat("Put skew (25Δ)", isNum(v.rr25) ? `${v.rr25 >= 0 ? "+" : ""}${v.rr25.toFixed(2)}` : "–", "Put IV − call IV; higher = more demand for protection"),
-      stat("Lean", lean, `Score ${isNum(v.score) ? `${v.score >= 0 ? "+" : ""}${v.score}` : "–"} of ±100; weak guide`, "txt")),
-    h("p", { class: "note", style: "margin:8px 0 0" }, "The arrow names the type of trade that fits this reading; strikes, stop and timing are yours. Not tested as a rule. How it is decided is in the Readme."));
+    h("div", { class: "gx-picks" },
+      pickBox(tradeTone(p.trade), "Δ", "Preferred", null, p.label, tradeTone(p.trade), p.trade,
+        h("div", { class: "gx-why" }, p.why), p.watch ? h("div", { class: "gx-watch" }, h("strong", null, "What changes it: "), p.watch) : null), aiEl),
+    h("div", { class: "gx-tiles" },
+      gxTile({ rich: "flat", low: "wait" }[prem.level] || "none", "Premium", PREMIUM_WORD[prem.level] || "–", prem.note || ""),
+      gxTile({ expanding: "wait", contracting: "flat" }[vol.trend] || "none", "IV trend", `${{ expanding: "▲ ", contracting: "▼ " }[vol.trend] || ""}${IV_WORD[vol.trend] || "–"}`, `ATM IV ${isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–"} · VIX ${isNum(vol.vix) ? vol.vix.toFixed(2) : "–"}${isNum(vol.vix_pct) ? ` (${pct(vol.vix_pct)})` : ""}`),
+      gxTile({ breakout_up: "up", breakout_down: "down", range: "flat" }[gm.regime] || "none", "Gamma", GAMMA_WORD[gm.regime] || "–", `Put wall ${fmt0(gm.put_wall)} · call wall ${fmt0(gm.call_wall)}`),
+      gxTile("none", "Put skew (25Δ)", isNum(v.rr25) ? `${v.rr25 >= 0 ? "+" : ""}${v.rr25.toFixed(2)}` : "–", "Put IV − call IV; higher = more demand for protection"),
+      gxTile({ Bullish: "up", Bearish: "down" }[lean] || "none", "Lean", lean, `Score ${isNum(v.score) ? `${v.score >= 0 ? "+" : ""}${v.score}` : "–"} of ±100; weak guide`, leanBar(v.score))),
+    h("p", { class: "note", style: "margin:8px 0 0" }, "Green = bullish, red = bearish, blue = selling or range, amber = wait or caution. The arrow names the type of trade that fits this reading; strikes, stop and timing are yours. Not tested as a rule. How it is decided is in the Readme."));
 }
 
 function greeksTrend(sym, expiry, rows, err, read) {

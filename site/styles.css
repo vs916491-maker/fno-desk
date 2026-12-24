@@ -453,3 +453,46 @@ details.run > .panel { margin-top: 4px; }
 .idea .trade-name.short { color: var(--neg-text); }
 .idea .trade-name.neutral { color: var(--warn-text); }
 .flag.warn { border-color: var(--warn-text); color: var(--warn-text); }
+
+/* "What the Greeks prefer" and "AI view" boxes (24 Dec 2026). --t = the tone; text on a filled pill uses the
+   surface colour, so both themes keep their contrast. */
+.read-box { --blue-text: #1b5fb4; --ai: #6b46c1; }
+:root[data-theme="dark"] .read-box { --blue-text: #86b6ff; --ai: #b79cff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .read-box { --blue-text: #86b6ff; --ai: #b79cff; } }
+.read-box .tone-up { --t: var(--pos-text); }
+.read-box .tone-down { --t: var(--neg-text); }
+.read-box .tone-flat { --t: var(--blue-text); }
+.read-box .tone-wait { --t: var(--warn-text); }
+.read-box .tone-none { --t: var(--muted); }
+.gx-box, .gx-tile, .gx-pill, .gx-badge { --f: var(--t); }
+.gx-box.tone-wait, .gx-tile.tone-wait, .gx-pill.tone-wait { --f: #f5b301; }
+.gx-line .gx-pill.tone-wait, .tone-wait > .gx-top > .gx-badge:not(.ai) { background: #f5b301; color: #1f1700; }
+.gx-chip { border: 1px solid color-mix(in srgb, var(--t) 45%, transparent); background: color-mix(in srgb, var(--t) 10%, var(--surface)); color: var(--t);
+  border-radius: 16px; padding: 4px 11px; font-size: 13px; font-weight: 600; }
+.gx-picks { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; }
+.gx-box { border: 1px solid color-mix(in srgb, var(--f) 40%, var(--hair)); border-radius: 12px; padding: 14px 16px; min-width: 0;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--f) 18%, var(--surface)), color-mix(in srgb, var(--f) 4%, var(--surface)) 70%); }
+.gx-top { display: flex; align-items: center; gap: 8px; }
+.gx-top .read-label { color: var(--ink-2); font-weight: 600; }
+.gx-time { margin-left: auto; font-size: 12.5px; color: var(--ink-2); }
+.gx-badge { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--t); color: var(--surface); font-size: 13px; font-weight: 700; }
+.gx-badge.ai { background: var(--ai); }
+.gx-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0 8px; }
+.gx-head { font-size: 20px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; color: var(--t); }
+.gx-pill { background: var(--t); color: var(--surface); border-radius: 16px; padding: 5px 14px; font-size: 15px; font-weight: 600; line-height: 1.35; }
+.gx-why { font-size: 13.5px; color: var(--ink); }
+.gx-watch { font-size: 13px; color: var(--ink-2); margin-top: 6px; }
+.gx-box .note { color: var(--ink-2); margin-top: 4px; }
+.gx-conf { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); margin-top: 10px; }
+.gx-track { flex: 1; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--ai) 16%, var(--surface)); overflow: hidden; }
+.gx-track i { display: block; height: 100%; border-radius: 4px; background: var(--ai); }
+.gx-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.gx-tile { border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--f) 11%, var(--surface)); }
+.gx-tile .k { font-size: 12.5px; color: var(--ink-2); }
+.gx-tile .v { font-size: 17px; font-weight: 700; line-height: 1.3; color: var(--t); }
+.gx-tile.tone-none .v { color: var(--ink); }
+.gx-tile .d { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
+.gx-lean { position: relative; height: 6px; border-radius: 3px; margin: 5px 0; background: color-mix(in srgb, var(--t) 20%, var(--surface)); }
+.gx-lean::after { content: ""; position: absolute; left: 50%; top: -2px; width: 1px; height: 10px; background: var(--ink-2); }
+.gx-lean i { position: absolute; top: 0; height: 100%; border-radius: 3px; background: var(--t); }
+@media (max-width: 900px) { .gx-picks { grid-template-columns: 1fr; } .gx-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .gx-tile:last-child { grid-column: 1 / -1; } }
