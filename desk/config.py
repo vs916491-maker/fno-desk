@@ -175,6 +175,15 @@ V4_SELL_STOP = 0.30               # close the strangle when its cost to close is
 V4_DIR_UNTIL = "14:00"            # directional trade after a flip: only up to 14:00 ...
 V4_DIR_FRESH_MIN = 30             # ... and only within 30 minutes of the flip
 V4_DIR_STOP_EM = 0.5              # its stop: 0.5 x the day's expected move against the entry; target 1.5 x that
+V4_FLIP_MIN_SCORE = 10            # VIX-spike flip (24 Dec 2026): direction = spot vs yesterday's close, and the direction score
+                                  # must agree (at least 10 of 100 the same way); otherwise wait. It used to be always long
+                                  # when the spike was there at 09:30
+V4_FILL_MIN_RISK = 0.5            # re-check at the fill (24 Dec 2026), stops at a chart level (swing, AI plans): skip when spot is now
+V4_FILL_MIN_RR = 1.0              # closer to the stop than half the planned distance, or reward < 1 x risk from there. The v4
+                                  # intraday stop is a distance (0.5 x EM), so there stop and target move with the fill instead
+V4_SWING_MIN_RISK_ADR = 0.15      # swing: skip when the stop is closer to spot than 0.15 x the average daily range (noise)
+V4_SWING_TEST_ONLY = True         # swing ideas are marked "Test only" on the site (his decision, 24 Dec 2026: 1 of 8 won);
+                                  # still logged. Keep in step with testOnly() in site/app.js
 V4_CS_SHORT_DELTA, V4_CS_WING_DELTA = 0.30, 0.10   # swing credit spread (rich premium, VIX not rising): backtest
 V4_CS_TAKE = 0.50                 # rich premium PF 1.46 (+Rs 453 a trade); take 50% of the credit
 V4_HEDGE_DELTA = 0.20             # OTM option bought against futures: the strike nearest 0.20 delta ...

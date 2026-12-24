@@ -141,6 +141,8 @@ def confirm_915(s: dict, m15: pd.DataFrame | None, now: datetime, spot: float | 
         out.update(state="fo_wait", note=note + " F&O data does not confirm (needs futures build-up and PCR in the trade's direction).")
     elif risk <= 0:
         out.update(state="failed", note=note + " Spot is already back beyond the stop.")
+    elif risk < config.V4_SWING_MIN_RISK_ADR * out["adr"]:
+        out.update(state="tight", note=note + f" The stop is only {risk:,.0f} points away (needs {config.V4_SWING_MIN_RISK_ADR * out['adr']:,.0f}): normal noise would hit it, skipped.")
     elif reward < config.V4_MIN_RR * risk:
         out.update(state="thin", note=note + f" Reward {reward:,.0f} is under {config.V4_MIN_RR:g}× the risk {risk:,.0f}: skipped.")
     else:
@@ -201,6 +203,8 @@ def _hourly_breakout(c: pd.DataFrame, now: datetime, spot: float | None) -> dict
         out.update(state="stale", note=note + f" Signal is {age:.0f} min old: too late to enter.")
     elif risk <= 0:
         out.update(state="failed", note=note + " Spot is already back beyond the stop.")
+    elif risk < config.V4_SWING_MIN_RISK_ADR * out["adr"]:
+        out.update(state="tight", note=note + f" The stop is only {risk:,.0f} points away (needs {config.V4_SWING_MIN_RISK_ADR * out['adr']:,.0f}): normal noise would hit it, skipped.")
     elif reward < config.V4_MIN_RR * risk:
         out.update(state="thin", note=note + f" Reward {reward:,.0f} is under {config.V4_MIN_RR:g}× the risk {risk:,.0f} from here: skipped.")
     else:
@@ -230,9 +234,12 @@ def premium_level(atm_iv: float | None, rv10: float | None, vix_rank: float | No
 
 
 def intraday_regime(path: pd.DataFrame | None, vix_path: pd.Series | None, iv_ref: float | None, spot: float,
-                    vix_now: float | None, vix_prev: float | None, usual: float, now: datetime) -> dict:
+                    vix_now: float | None, vix_prev: float | None, usual: float, now: datetime,
+                    prev_close: float | None = None, score: float | None = None) -> dict:
     """path: today's snapshots (ts, spot) incl. now; vix_path: today's India VIX by snapshot time.
-    Returns state range / flip / early, with the flip time and side."""
+    Returns state range / flip / early, with the flip time and side. A band flip takes the side of the move. A VIX
+    flip has no side of its own (24 Dec 2026; it used to default to long at 09:30): spot vs prev_close, and the
+    direction score must agree, else flip_side 0 = wait (read again at every snapshot)."""
     out = {"state": "early", "note": "Waiting for the 09:30 reference.", "spike_pct": round(config.V4_VIX_SPIKE * usual, 2)}
     if path is None or path.empty:
         return out
@@ -257,16 +264,26 @@ def intraday_regime(path: pd.DataFrame | None, vix_path: pd.Series | None, iv_re
         move = float(r.spot) - ref
         v = float(vp.asof(r.ts)) if len(vp) and not pd.isna(vp.asof(r.ts)) else None
         if abs(move) > band:
-            flip = (r.ts, 1 if move > 0 else -1, f"spot moved {move:+,.0f} from the {out['ref_ts']} price {ref:,.0f} (band ±{band:,.0f})")
+            flip = ("band", r.ts, 1 if move > 0 else -1, f"spot moved {move:+,.0f} from the {out['ref_ts']} price {ref:,.0f} (band ±{band:,.0f})")
             break
         if v and vix_prev and (v / vix_prev - 1) * 100 > lim:
-            flip = (r.ts, 1 if move >= 0 else -1, f"India VIX {v:.2f} is up {(v / vix_prev - 1) * 100:.1f}% on the day (spike = over {lim:.1f}%)")
+            flip = ("vix", r.ts, 0, f"India VIX {v:.2f} is up {(v / vix_prev - 1) * 100:.1f}% on the day (spike = over {lim:.1f}%)")
             break
     if flip:
-        ft, side, why = flip
-        out.update(state="flip", flip_ts=ft.strftime("%Y-%m-%dT%H:%M"), flip_side=side, flip_reason=why,
+        kind, ft, side, why = flip
+        tail = "No new short options today; directional ideas instead."
+        if kind == "vix":
+            gap = float(spot) - float(prev_close) if prev_close else 0.0
+            by_px = (gap > 0) - (gap < 0)
+            by_score = 0 if score is None or abs(score) < config.V4_FLIP_MIN_SCORE else (1 if score > 0 else -1)
+            side = by_px if by_px and by_px == by_score else 0
+            seen = (f"spot is {gap:+,.0f} from yesterday's close" if prev_close else "yesterday's close is missing") + \
+                (f" and the direction score is {score:+.0f}" if score is not None else " and there is no direction score")
+            tail = (f"Direction {'up' if side > 0 else 'down'}: {seen}. No new short options today." if side else
+                    f"Direction not clear, so wait: {seen}. No new short options today.")
+        out.update(state="flip", flip_kind=kind, flip_ts=ft.strftime("%Y-%m-%dT%H:%M"), flip_side=side, flip_reason=why,
                    flip_age=round((pd.Timestamp(now) - ft).total_seconds() / 60),
-                   note=f"Range ended at {ft:%H:%M}: {why}. No new short options today; directional ideas instead.")
+                   note=f"Range ended at {ft:%H:%M}: {why}. {tail}")
     else:
         out.update(state="range", note=f"Range: spot within ±{band:,.0f} ({config.V4_BAND_EM:g}× the day's expected move) of the "
                                        f"{out['ref_ts']} price {ref:,.0f}, and no VIX spike (exit if VIX passes "
