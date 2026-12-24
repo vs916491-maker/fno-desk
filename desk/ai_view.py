@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -414,6 +415,8 @@ def check_strategies(indices, ss: dict) -> None:
             continue
         views = (ss or {}).get("views") or {}
         v = (views.get("intraday") or {}).get(sym) or (views.get("swing") or {}).get(sym) or {}
+        same = re.sub(r"[^a-z]", "", str(x["strategy"]).lower())            # "bear_put_spread" = "Bear Put Spread"
+        x["strategy"] = next((s for s in INDEX_STRATEGIES if re.sub(r"[^a-z]", "", s.lower()) == same), x["strategy"])
         st, side = x["strategy"], INDEX_STRATEGIES.get(x["strategy"])
         want = {"Bullish": 1, "Bearish": -1}.get(x.get("view"))
         why = None
