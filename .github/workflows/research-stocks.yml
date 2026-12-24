@@ -1,0 +1,20 @@
+name: Research - fetch stock candles
+on:
+  push:
+    branches: [research-stocks]
+    paths: ["research/fetch_stocks.py", ".github/workflows/research-stocks.yml"]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=. python research/fetch_stocks.py
+      - run: |
+          git config user.name research-bot; git config user.email research@users.noreply.github.com
+          git add -f research/stocks_60m.csv.gz research/nifty_1d.csv && git commit -qm "Research data: stock candles" && git push
