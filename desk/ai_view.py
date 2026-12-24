@@ -56,8 +56,8 @@ VERDICTS = ("Take", "Skip", "Wait")  # until 24 Dec 2026: Agree / Partly / Disag
 STRATEGIES = ("long_option", "debit_spread", "credit_spread", "futures_hedge")
 TEXT_KEYS = ("headline", "summary", "why", "rules_comment", "watch", "risks", "lessons", "comment", "strategy_when", "strategy_why")
 # the AI's strategy per index, shown beside "What the Greeks prefer" (24 Dec 2026, his request): the type of trade only
-INDEX_STRATEGIES = {"Short Strangle": 0, "Bull Put Spread": 1, "Bear Call Spread": -1, "Long Call": 1, "Long Put": -1,
-                    "Long Future + Put": 1, "Short Future + Call": -1, "No trade": 0}
+INDEX_STRATEGIES = {"Short Strangle": 0, "Bull Put Spread": 1, "Bear Call Spread": -1, "Bull Call Spread": 1,
+                    "Bear Put Spread": -1, "Long Call": 1, "Long Put": -1, "Long Future + Put": 1, "Short Future + Call": -1, "No trade": 0}
 
 # ---------------------------------------------------------------- helpers
 def now_ist() -> datetime:
@@ -357,7 +357,7 @@ SCHEMA = """Return JSON:
             "summary": "3-5 sentences: what price, OI, Greeks and volatility say across the indices"},
  "indices": {"NIFTY": {"view": "Bullish|Bearish|Range|Stand aside", "confidence": 0-100,
                        "why": "2-3 sentences (price action first, then OI / Greeks / volatility)",
-                       "strategy": "Short Strangle|Bull Put Spread|Bear Call Spread|Long Call|Long Put|Long Future + Put|Short Future + Call|No trade",
+                       "strategy": "Short Strangle|Bull Put Spread|Bear Call Spread|Bull Call Spread|Bear Put Spread|Long Call|Long Put|Long Future + Put|Short Future + Call|No trade",
                        "strategy_when": "under 12 words: 'now', or the price event to wait for",
                        "strategy_why": "1 sentence under 25 words: why this structure fits price, IV and gamma",
                        "watch": "1 sentence: the trigger that would change your view"},
@@ -372,6 +372,8 @@ SCHEMA = """Return JSON:
  "lessons": "1-2 sentences: what the past results suggest now"
 }
 "strategy" is the type of trade you would use on that index now, or on the event in strategy_when. It must fit your view.
+Bull Put Spread and Bear Call Spread collect premium (credit); Bull Call Spread and Bear Put Spread pay it (debit). A debit
+spread fits a directional move when premium is rich or IV is falling, where a naked Long Call or Long Put is too expensive.
 Short Strangle only on NIFTY / SENSEX (weekly options) on a calm range day with enough premium; on the other three use a
 credit spread. No naked Long Call / Long Put when premium is rich. No Short Strangle and no credit spread when
 premium_level is "low": the seller collects too little. "No trade" is a good answer. Give one for all 5 indices.

@@ -846,12 +846,13 @@ function greekPref(v) {
   // the structure behind the arrow (24 Dec 2026, his request): the type of trade only, no strikes, entries or targets
   const weekly = ["NIFTY", "SENSEX"].includes(v.symbol) && v.dte <= 7;      // monthly chains: a strangle has not paid there
   const buyOpt = side > 0 ? "Long Call" : "Long Put", futHedge = side > 0 ? "Long Future + Put" : "Short Future + Call";
+  const debit = side > 0 ? "Bull Call Spread" : "Bear Put Spread";      // 24 Dec 2026, his request: a move on dear or falling premium
   const onBreak = isNum(v.gamma.put_wall) && isNum(v.gamma.call_wall)
     ? `No trade now (above ${fmt0(v.gamma.call_wall)}: Long Call · below ${fmt0(v.gamma.put_wall)}: Long Put)` : "No trade now";
   const sell = weekly ? "Short Strangle" : side ? (side > 0 ? "Bull Put Spread" : "Bear Call Spread") : "No trade yet (credit spread once a side is clear)";
   const cause = brk ? "spot has broken a gamma wall" : "IV or India VIX is rising";
-  if (moving && (prem === "rich" || iv === "contracting")) return { short: "Defined risk only", label: `Defined risk only${word ? `, ${word}` : ""}`, trade: side ? futHedge : "No trade yet (no clear side)", cls: "muted",
-    why: `${prem === "rich" ? "Premium is rich" : "IV is falling"} but ${cause}: naked selling can be run over, and naked buying ${prem === "rich" ? "is expensive" : "loses as IV falls"}. Spreads or futures with a hedge fit better.`,
+  if (moving && (prem === "rich" || iv === "contracting")) return { short: "Defined risk only", label: `Defined risk only${word ? `, ${word}` : ""}`, trade: side ? `${debit} or ${futHedge}` : "No trade yet (no clear side)", cls: "muted",
+    why: `${prem === "rich" ? "Premium is rich" : "IV is falling"} but ${cause}: naked selling can be run over, and naked buying ${prem === "rich" ? "is expensive" : "loses as IV falls"}. A debit spread caps the cost and the loss; a hedged future also fits.`,
     watch: "Selling fits again once IV stops rising and spot settles inside the walls." };
   if (moving && side) return { short: `Option buying, ${word}`, label: `Option buying, ${word}`, trade: brk ? `${futHedge} or ${buyOpt}` : buyOpt, cls: side > 0 ? "pos" : "neg",
     why: `Premium is ${prem === "low" ? "very low" : "not expensive"} and ${cause}, so a move can outrun time decay.`,
@@ -1753,12 +1754,12 @@ function viewReadme(app) {
     sec("F&O Index Screener: what the Greeks prefer", "Since 24 Dec 2026 this tab shows no trade ideas, only a short Greeks reading for the index card you click",
       h("h3", { class: "readme-h" }, "0. How the preference is decided"),
       tbl(["Premium", "No breakout, IV not rising", "Gamma-wall breakout, or IV / VIX rising"], [
-        ["Rich (IV ≥ 1.2× 10-day realised, or VIX rank ≥ 60)", "Option selling", "Defined risk only (spreads, or futures with a hedge)"],
+        ["Rich (IV ≥ 1.2× 10-day realised, or VIX rank ≥ 60)", "Option selling", "Defined risk only (debit spread, or futures with a hedge)"],
         ["Normal", "Pinned between the walls: light option selling. Otherwise: no clear edge", "Option buying on the side of the move (defined risk if IV is falling); no clear side: wait"],
         ["Very low (IV < 0.9× realised, or VIX rank < 25)", "Stay light: too little premium to sell, no move to buy", "Option buying on the side of the move; no clear side: wait"],
       ]),
       list([
-        "The arrow names the type of trade. Selling: Short Strangle on weekly options (NIFTY / SENSEX); on monthly options a Bull Put or Bear Call Spread on the side of the lean, and nothing while the lean is neutral. Buying: Long Call or Long Put; after a wall break also Long Future + Put (or Short Future + Call). Defined risk only: the hedged future. When nothing fits it says No trade now, with the wall levels that would change it.",
+        "The arrow names the type of trade. Selling: Short Strangle on weekly options (NIFTY / SENSEX); on monthly options a Bull Put or Bear Call Spread on the side of the lean, and nothing while the lean is neutral. Buying: Long Call or Long Put; after a wall break also Long Future + Put (or Short Future + Call). Defined risk only: Bull Call Spread or Long Future + Put (up), Bear Put Spread or Short Future + Call (down). When nothing fits it says No trade now, with the wall levels that would change it.",
         "If the index has already left its range or VIX has spiked today, selling becomes Wait. The side comes from the broken wall, else from the direction score. The score has been right only about half the time, so read it as a weak lean.",
         "It uses the intraday view of the main chain (weekly for NIFTY and SENSEX, monthly for the other three). The same box is on the Option chain tab for the expiries the desk reads. It has not been tested as a trading rule, and nothing is logged from it.",
         "The Index Track Record tab was removed the same day. Its trades stay in the database, and the v4 rules below keep running in the background because the AI uses them. Your own index trades are entered by hand in My Index Trades.",
@@ -1853,7 +1854,7 @@ function viewReadme(app) {
     sec("AI view on the F&O Index Screener (Google Gemini, free tier)", "In the box beside the Greeks' preference since 24 Dec 2026; the AI View tab was removed the same day",
       list([
         "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), Gemini reads what the desk already has: the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, the index rules' reading, your index trades and how its earlier calls turned out. It is not shown the Greeks' preference, so the box is a second opinion. If Gemini is busy, the :45 snapshot tries again and the last good view stays with its time.",
-        "For each index it gives a view (Bullish, Bearish, Range, Stand aside) and one type of trade: Short Strangle, Bull Put Spread, Bear Call Spread, Long Call, Long Put, Long Future + Put, Short Future + Call or No trade, with when and why.",
+        "For each index it gives a view (Bullish, Bearish, Range, Stand aside) and one type of trade: Short Strangle, Bull Put Spread, Bear Call Spread, Bull Call Spread, Bear Put Spread, Long Call, Long Put, Long Future + Put, Short Future + Call or No trade, with when and why.",
         "The desk blocks a strategy that breaks your rules and shows No trade with the reason: a strangle outside weekly NIFTY / SENSEX options, a naked Long Call or Long Put on rich premium, a credit spread or strangle on very low premium, or a trade against the AI's own view.",
         "Past calls: Bullish / Bearish is right when the index moved that way by 3:15 pm; Range is right when it stayed within 0.67× the expected move left in the day. 50% is no better than a coin, and calls of one day overlap, so wait for a few weeks before trusting it.",
         "In the background, not shown: its trigger plans for NIFTY / SENSEX, its Take / Skip / Wait on the index rules' ideas and the Friday review are still made and saved.",
