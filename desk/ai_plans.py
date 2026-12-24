@@ -128,7 +128,7 @@ def add_calls(db, res_indices: dict, ss: dict, now: datetime) -> int:
             continue
         em = expected_move(float(v["spot"]), (v.get("vol") or {}).get("atm_iv"), now)
         calls.append({"ts": ts, "symbol": sym, "view": x["view"], "confidence": x.get("confidence"), "spot": round(float(v["spot"]), 2),
-                      "em": round(em, 1) if em else None, "score": v.get("score")})
+                      "em": round(em, 1) if em else None, "score": v.get("score"), "strategy": x.get("strategy")})
         n += 1
     if n:
         db.put_doc("ai_calls", {"calls": calls[-CALLS_KEEP:]})

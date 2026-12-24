@@ -54,7 +54,10 @@ AI_RECORD_DAYS = 30                 # track-record window sent as feedback
 RS_V4 = "ai_v4"                     # v4 Top 5 cards copied into the record with the AI's verdict
 VERDICTS = ("Take", "Skip", "Wait")  # until 24 Dec 2026: Agree / Partly / Disagree (rows kept, shown apart)
 STRATEGIES = ("long_option", "debit_spread", "credit_spread", "futures_hedge")
-TEXT_KEYS = ("headline", "summary", "why", "rules_comment", "watch", "risks", "lessons", "comment")
+TEXT_KEYS = ("headline", "summary", "why", "rules_comment", "watch", "risks", "lessons", "comment", "strategy_when", "strategy_why")
+# the AI's strategy per index, shown beside "What the Greeks prefer" (24 Dec 2026, his request): the type of trade only
+INDEX_STRATEGIES = {"Short Strangle": 0, "Bull Put Spread": 1, "Bear Call Spread": -1, "Long Call": 1, "Long Put": -1,
+                    "Long Future + Put": 1, "Short Future + Call": -1, "No trade": 0}
 
 # ---------------------------------------------------------------- helpers
 def now_ist() -> datetime:
@@ -324,7 +327,8 @@ Plans:
 - Match the structure to volatility: long_option when premium is not rich and a sharp move is likely; debit_spread or
   futures_hedge when premium is rich; credit_spread when premium is rich and IV is falling (it sells the side the market
   is leaving).
-- NEVER plan a short strangle, an iron condor or any other neutral trade: the rule engine already sells range days.
+- Never write a PLAN for a short strangle, an iron condor or any other neutral trade: the rule engine already sells range
+  days. (The "strategy" field per index may still say Short Strangle.)
 - Option buying has often lost to time decay for him, so the trigger must be a real break and the target reachable today.
 - No plans is a good answer when no level matters.
 
@@ -353,6 +357,9 @@ SCHEMA = """Return JSON:
             "summary": "3-5 sentences: what price, OI, Greeks and volatility say across the indices"},
  "indices": {"NIFTY": {"view": "Bullish|Bearish|Range|Stand aside", "confidence": 0-100,
                        "why": "2-3 sentences (price action first, then OI / Greeks / volatility)",
+                       "strategy": "Short Strangle|Bull Put Spread|Bear Call Spread|Long Call|Long Put|Long Future + Put|Short Future + Call|No trade",
+                       "strategy_when": "under 12 words: 'now', or the price event to wait for",
+                       "strategy_why": "1 sentence under 25 words: why this structure fits price, IV and gamma",
                        "watch": "1 sentence: the trigger that would change your view"},
              "SENSEX": {...}, "BANKNIFTY": {...}, "FINNIFTY": {...}, "MIDCPNIFTY": {...}},
  "plans": [{"symbol": "NIFTY|SENSEX",
@@ -364,6 +371,9 @@ SCHEMA = """Return JSON:
  "v4_comments": [{"id": "v4-1", "verdict": "Take|Skip|Wait", "comment": "1-2 sentences: why; for Wait, what you wait for"}],
  "lessons": "1-2 sentences: what the past results suggest now"
 }
+"strategy" is the type of trade you would use on that index now, or on the event in strategy_when. It must fit your view.
+Short Strangle only on NIFTY / SENSEX (weekly options) on a calm range day with enough premium; on the other three use a
+credit spread. No naked Long Call / Long Put when premium is rich. "No trade" is a good answer. Give one for all 5 indices.
 "view" is your call for the rest of today, from now to 15:15; it is scored at 15:15.
 Give a v4_comments entry for every card in rule_engine_v4_top5_cards (empty list if there are none).
 "confidence" of a plan = how likely it is to reach the target before the stop once triggered; plans under 60 are shown but
@@ -374,6 +384,29 @@ bearish one close_below under spot now. Structures:
  futures_hedge = FUT BUY + BUY PE (bullish) or FUT SELL + BUY CE (bearish), hedge strike about 0.20-0.50 delta with good OI.
  spot_stop and spot_target are index levels on the right sides of the TRIGGER level, reward at least 1.5 x risk measured
  from the trigger, reachable today."""
+
+
+def check_strategies(indices, ss: dict) -> None:
+    """His rules on the AI's strategy per index, in place: a strategy that breaks one becomes "No trade" with the reason."""
+    for sym, x in (indices or {}).items() if isinstance(indices, dict) else []:
+        if not isinstance(x, dict) or not x.get("strategy"):
+            continue
+        views = (ss or {}).get("views") or {}
+        v = (views.get("intraday") or {}).get(sym) or (views.get("swing") or {}).get(sym) or {}
+        st, side = x["strategy"], INDEX_STRATEGIES.get(x["strategy"])
+        want = {"Bullish": 1, "Bearish": -1}.get(x.get("view"))
+        why = None
+        if side is None:
+            why = "not one of the allowed strategies"
+        elif st == "Short Strangle" and (sym not in config.V4_SELL_SYMBOLS or (v.get("dte") or 0) > 7):
+            why = "strangles only on weekly NIFTY / SENSEX options"
+        elif st in ("Long Call", "Long Put") and (v.get("premium") or {}).get("level") == "rich":
+            why = "no naked buying on rich premium"
+        elif want and side and side != want:
+            why = f"it does not fit the AI's own {x.get('view')} view"
+        if why:
+            x["strategy"], x["strategy_note"] = "No trade", f"AI said {st}: blocked, {why}"
+            x["strategy_when"] = x["strategy_why"] = None
 
 
 # ---------------------------------------------------------------- checking an idea
@@ -697,6 +730,7 @@ def main():
     for it in plans:
         for k in ("why", "risks"):
             it[k] = clean_text(it.get(k), allowed, removed)
+    check_strategies(res.get("indices"), ss)
     ok = [it for it in plans if it.get("checked")]
     comments = {x.get("id"): x for x in res.get("v4_comments") or [] if isinstance(x, dict)}
     for c in cards:
