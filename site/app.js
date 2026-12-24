@@ -850,6 +850,8 @@ function greekPref(v) {
   const onBreak = isNum(v.gamma.put_wall) && isNum(v.gamma.call_wall)
     ? `No trade now (above ${fmt0(v.gamma.call_wall)}: Long Call · below ${fmt0(v.gamma.put_wall)}: Long Put)` : "No trade now";
   const sell = weekly ? "Short Strangle" : side ? (side > 0 ? "Bull Put Spread" : "Bear Call Spread") : "No trade yet (credit spread once a side is clear)";
+  // calendar (24 Dec 2026, his request): sell the near expiry, buy the later one; term = regime.term_structure()
+  const cal = !!(v.term || {}).ok && g === "range" && !moving && !flipped && prem !== "rich";
   const cause = brk ? "spot has broken a gamma wall" : "IV or India VIX is rising";
   if (moving && (prem === "rich" || iv === "contracting")) return { short: "Defined risk only", label: `Defined risk only${word ? `, ${word}` : ""}`, trade: side ? `${debit} or ${futHedge}` : "No trade yet (no clear side)", cls: "muted",
     why: `${prem === "rich" ? "Premium is rich" : "IV is falling"} but ${cause}: naked selling can be run over, and naked buying ${prem === "rich" ? "is expensive" : "loses as IV falls"}. A debit spread caps the cost and the loss; a hedged future also fits.`,
@@ -859,6 +861,9 @@ function greekPref(v) {
     watch: "This ends if IV starts falling or spot comes back inside the walls: time decay then works against the buyer." };
   if (moving) return { short: "Wait for direction", label: "Wait for direction", trade: onBreak, cls: "muted",
     why: `A bigger move is possible (${cause}), but price and positions do not agree on a side. Not a time to sell.`, watch: `A clear break of ${walls} would give the side.` };
+  if (cal && prem === "low") return { short: "Calendar", label: "Time spread, index pinned", trade: "Calendar Spread", cls: "muted",
+    why: `Premium is very low, so plain selling pays too little, but counted on trading days the near expiry's IV is above the later one's, and spot is pinned: selling the near one against the later one earns the faster time decay.`,
+    watch: `This ends on a break of ${walls}, or if the later expiry's IV falls.` };
   if (prem === "low") return { short: "Stay light", label: "Stay light", trade: onBreak, cls: "muted",
     why: `Premium is very low, so selling pays too little for the risk; IV is ${iv === "contracting" ? "falling" : "not rising"} and no wall has broken, so buying loses to time decay.`,
     watch: `Buying becomes better on a break of ${walls} or rising IV; selling only when premium recovers.` };
@@ -868,7 +873,7 @@ function greekPref(v) {
   if (prem === "rich") return { short: "Option selling", label: `Option selling${hedge}`, trade: sell, cls: "pos",
     why: `Premium is rich, IV is ${iv === "contracting" ? "falling" : "steady"} and ${g === "range" ? "spot is pinned between the walls" : "no wall has broken"}: time decay favours the seller.`,
     watch: `This ends on a break of ${walls} or rising IV / VIX.` };
-  if (g === "range") return { short: "Light option selling", label: `Light option selling${hedge}`, trade: weekly ? "Short Strangle, wider strikes" : sell, cls: "pos",
+  if (g === "range") return { short: "Light option selling", label: `Light option selling${hedge}`, trade: weekly ? `Short Strangle, wider strikes${cal ? ", or Calendar Spread" : ""}` : !cal ? sell : side ? `${sell} or Calendar Spread` : "Calendar Spread", cls: "pos",
     why: "Spot is pinned between the walls and IV is not rising, but premium is only normal: keep it small and further out.", watch: `This ends on a break of ${walls} or rising IV / VIX.` };
   return { short: "No clear edge", label: "No clear edge", trade: onBreak, cls: "muted", why: "Premium is normal, IV is not rising and spot is not pinned: neither buyer nor seller is favoured.",
     watch: `A break of ${walls} or rising IV favours buying; richer premium favours selling.` };
@@ -883,7 +888,7 @@ function tradeTone(t) {
   if (!t || /^No trade/.test(t)) return "wait";
   if (/^(Long Call|Long Future|Bull)/.test(t)) return "up";
   if (/^(Long Put|Short Future|Bear)/.test(t)) return "down";
-  return /Strangle/.test(t) ? "flat" : "wait";
+  return /Strangle|^Calendar/.test(t) ? "flat" : "wait";
 }
 function pickBox(tone, badge, label, sub, headline, headTone, trade, ...rest) {
   const lv = /^No trade now \(above ([\d,.]+): Long Call · below ([\d,.]+): Long Put\)$/.exec(trade || "");   // greekPref's onBreak
@@ -927,7 +932,7 @@ function greeksRead(sym, expiry, sig, chains = null, aiEl = null) {
         h("div", { class: "gx-why" }, p.why), p.watch ? h("div", { class: "gx-watch" }, h("strong", null, "What changes it: "), p.watch) : null), aiEl),
     h("div", { class: "gx-tiles" },
       gxTile({ rich: "flat", low: "wait" }[prem.level] || "none", "Premium", PREMIUM_WORD[prem.level] || "–", prem.note || ""),
-      gxTile({ expanding: "wait", contracting: "flat" }[vol.trend] || "none", "IV trend", `${{ expanding: "▲ ", contracting: "▼ " }[vol.trend] || ""}${IV_WORD[vol.trend] || "–"}`, `ATM IV ${isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–"} · VIX ${isNum(vol.vix) ? vol.vix.toFixed(2) : "–"}${isNum(vol.vix_pct) ? ` (${pct(vol.vix_pct)})` : ""}`),
+      gxTile({ expanding: "wait", contracting: "flat" }[vol.trend] || "none", "IV trend", `${{ expanding: "▲ ", contracting: "▼ " }[vol.trend] || ""}${IV_WORD[vol.trend] || "–"}`, `ATM IV ${isNum(vol.atm_iv) ? `${vol.atm_iv.toFixed(1)}%` : "–"} · VIX ${isNum(vol.vix) ? vol.vix.toFixed(2) : "–"}${isNum(vol.vix_pct) ? ` (${pct(vol.vix_pct)})` : ""}${v.term && isNum(v.term.far_iv) ? ` · ${dayLabel(v.term.far_expiry)} expiry ${v.term.far_iv.toFixed(1)}%` : ""}`),
       gxTile({ breakout_up: "up", breakout_down: "down", range: "flat" }[gm.regime] || "none", "Gamma", GAMMA_WORD[gm.regime] || "–", `Put wall ${fmt0(gm.put_wall)} · call wall ${fmt0(gm.call_wall)}`),
       gxTile("none", "Put skew (25Δ)", isNum(v.rr25) ? `${v.rr25 >= 0 ? "+" : ""}${v.rr25.toFixed(2)}` : "–", "Put IV − call IV; higher = more demand for protection"),
       gxTile({ Bullish: "up", Bearish: "down" }[lean] || "none", "Lean", lean, `Score ${isNum(v.score) ? `${v.score >= 0 ? "+" : ""}${v.score}` : "–"} of ±100; weak guide`, leanBar(v.score))),
@@ -1756,10 +1761,11 @@ function viewReadme(app) {
       tbl(["Premium", "No breakout, IV not rising", "Gamma-wall breakout, or IV / VIX rising"], [
         ["Rich (IV ≥ 1.2× 10-day realised, or VIX rank ≥ 60)", "Option selling", "Defined risk only (debit spread, or futures with a hedge)"],
         ["Normal", "Pinned between the walls: light option selling. Otherwise: no clear edge", "Option buying on the side of the move (defined risk if IV is falling); no clear side: wait"],
-        ["Very low (IV < 0.9× realised, or VIX rank < 25)", "Stay light: too little premium to sell, no move to buy", "Option buying on the side of the move; no clear side: wait"],
+        ["Very low (IV < 0.9× realised, or VIX rank < 25)", "Stay light: too little premium to sell, no move to buy. Pinned with the near expiry's IV above the later one's: Calendar Spread", "Option buying on the side of the move; no clear side: wait"],
       ]),
       list([
         "The arrow names the type of trade. Selling: Short Strangle on weekly options (NIFTY / SENSEX); on monthly options a Bull Put or Bear Call Spread on the side of the lean, and nothing while the lean is neutral. Buying: Long Call or Long Put; after a wall break also Long Future + Put (or Short Future + Call). Defined risk only: Bull Call Spread or Long Future + Put (up), Bear Put Spread or Short Future + Call (down). When nothing fits it says No trade now, with the wall levels that would change it.",
+        "Calendar Spread (since 24 Dec 2026) = sell the near expiry, buy the later monthly one at the same strike. It needs all of: spot pinned between the walls, IV not rising, premium normal or very low, 2 or more days to the near expiry, enough open interest in the later one, and near-expiry IV at least 0.5 points above the later one. Both IVs are first restated on trading days, because over calendar days a close expiry always looks dearer.",
         "If the index has already left its range or VIX has spiked today, selling becomes Wait. The side comes from the broken wall, else from the direction score. The score has been right only about half the time, so read it as a weak lean.",
         "It uses the intraday view of the main chain (weekly for NIFTY and SENSEX, monthly for the other three). The same box is on the Option chain tab for the expiries the desk reads. It has not been tested as a trading rule, and nothing is logged from it.",
         "The Index Track Record tab was removed the same day. Its trades stay in the database, and the v4 rules below keep running in the background because the AI uses them. Your own index trades are entered by hand in My Index Trades.",
@@ -1854,8 +1860,8 @@ function viewReadme(app) {
     sec("AI view on the F&O Index Screener (Google Gemini, free tier)", "In the box beside the Greeks' preference since 24 Dec 2026; the AI View tab was removed the same day",
       list([
         "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), Gemini reads what the desk already has: the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, the index rules' reading, your index trades and how its earlier calls turned out. It is not shown the Greeks' preference, so the box is a second opinion. If Gemini is busy, the :45 snapshot tries again and the last good view stays with its time.",
-        "For each index it gives a view (Bullish, Bearish, Range, Stand aside) and one type of trade: Short Strangle, Bull Put Spread, Bear Call Spread, Bull Call Spread, Bear Put Spread, Long Call, Long Put, Long Future + Put, Short Future + Call or No trade, with when and why.",
-        "The desk blocks a strategy that breaks your rules and shows No trade with the reason: a strangle outside weekly NIFTY / SENSEX options, a naked Long Call or Long Put on rich premium, a credit spread or strangle on very low premium, or a trade against the AI's own view.",
+        "For each index it gives a view (Bullish, Bearish, Range, Stand aside) and one type of trade: Short Strangle, Calendar Spread, Bull Put Spread, Bear Call Spread, Bull Call Spread, Bear Put Spread, Long Call, Long Put, Long Future + Put, Short Future + Call or No trade, with when and why.",
+        "The desk blocks a strategy that breaks your rules and shows No trade with the reason: a strangle outside weekly NIFTY / SENSEX options, a naked Long Call or Long Put on rich premium, a credit spread or strangle on very low premium, a calendar when its conditions are not met, or a trade against the AI's own view.",
         "Past calls: Bullish / Bearish is right when the index moved that way by 3:15 pm; Range is right when it stayed within 0.67× the expected move left in the day. 50% is no better than a coin, and calls of one day overlap, so wait for a few weeks before trusting it.",
         "In the background, not shown: its trigger plans for NIFTY / SENSEX, its Take / Skip / Wait on the index rules' ideas and the Friday review are still made and saved.",
         "Sentences that quote numbers not in the desk's data are dropped. On the free tier Google may use what is sent (market data and your trades) to improve its products.",

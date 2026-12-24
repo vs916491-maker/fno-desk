@@ -169,6 +169,12 @@ V4_BAND_EM = 1.0                  # range ends when spot is 1 x the day's expect
 V4_VIX_SPIKE = 1.5                # ... or India VIX is up more than 1.5 x its usual daily change (20-day mean abs %)
 V4_VIX_USUAL_FALLBACK = 4.0       # usual daily VIX change (%) until 5 days of history exist
 V4_RICH_IVRV, V4_RICH_RANK = 1.2, 60      # rich premium: ATM IV >= 1.2 x 10-day realised, or VIX rank >= 60
+# calendar spread in "What the Greeks prefer" / the AI view (24 Dec 2026; untested starting values)
+CAL_FAR_DAYS = 7                  # later leg: the first monthly expiry at least this many days after the near one
+CAL_MIN_DTE = 2                   # no calendar with the near expiry closer than this
+CAL_MIN_GAP = 0.5                 # near ATM IV above the later one by this many points, both on trading days
+CAL_MAX_GAP = 4.0                 # more than this = a bad quote, not an opportunity
+CAL_MIN_FAR_OI = 1000             # contracts (CE + PE) in the 5 strikes nearest spot of the later expiry
 V4_CHEAP_IVRV, V4_CHEAP_RANK = 0.9, 25    # very low premium (no selling): IV < 0.9 x realised, or VIX rank < 25
 V4_STRANGLE_OTM = {"rich": 2, "normal": 4}   # strikes out of the money for each premium level
 V4_SELL_STOP = 0.30               # close the strangle when its cost to close is 30% above the credit

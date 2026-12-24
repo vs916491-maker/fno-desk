@@ -21,7 +21,7 @@ Backtest and reasons: project doc claude/fno-desk-regime-backtest-2026-12-07.md.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -231,6 +231,39 @@ def premium_level(atm_iv: float | None, rv10: float | None, vix_rank: float | No
     low = (ivrv is not None and ivrv < config.V4_CHEAP_IVRV) or (vix_rank is not None and vix_rank < config.V4_CHEAP_RANK)
     level = "rich" if rich else "low" if low else "normal"
     return level, ", ".join(bits)
+
+
+def trading_iv(iv: float, expiry: date, now: datetime) -> float:
+    """ATM IV is annualised on calendar days, so an expiry a few sessions away looks dearer than one that spans
+    weekends. This restates it on trading days (252 a year), which makes two expiries comparable."""
+    left = max((datetime(expiry.year, expiry.month, expiry.day, 15, 30) - now).total_seconds() / 86400, 1 / 24)
+    day_left = min(max((datetime(now.year, now.month, now.day, 15, 30) - now).total_seconds() / 60, 0), 375) / 375
+    sessions = day_left if config.is_trading_day(now.date()) else 0.0
+    d = now.date() + timedelta(days=1)
+    while d <= expiry:
+        sessions += 1 if config.is_trading_day(d) else 0
+        d += timedelta(days=1)
+    return iv * math.sqrt((left / 365) / (max(sessions, 0.05) / 252))
+
+
+def term_structure(near_iv, near_exp: date, far_iv, far_exp: date | None, far_oi: float, now: datetime) -> dict:
+    """Calendar spread check: sell the near expiry, buy the later one. ok = near IV above the later one by
+    CAL_MIN_GAP points on trading days. Pinned / IV-not-rising / premium are checked where the box is made."""
+    out = {"ok": False, "near_iv": near_iv, "far_iv": far_iv, "far_expiry": str(far_exp) if far_exp else None, "gap": None}
+    if not far_exp or not near_iv or not far_iv:
+        return out | {"note": "no reading for the later expiry"}
+    out["gap"] = gap = round(trading_iv(near_iv, near_exp, now) - trading_iv(far_iv, far_exp, now), 2)
+    if (near_exp - now.date()).days < config.CAL_MIN_DTE:
+        note = "the near expiry is too close"
+    elif far_oi < config.CAL_MIN_FAR_OI:
+        note = "the later expiry is too thinly traded"
+    elif gap > config.CAL_MAX_GAP:
+        note = "the gap is too large to be a real quote"
+    elif gap < config.CAL_MIN_GAP:
+        note = "near-expiry IV is not above the later one"
+    else:
+        return out | {"ok": True, "note": "near-expiry IV is above the later one"}
+    return out | {"note": note}
 
 
 def intraday_regime(path: pd.DataFrame | None, vix_path: pd.Series | None, iv_ref: float | None, spot: float,
