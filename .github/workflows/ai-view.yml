@@ -24,7 +24,7 @@ concurrency:
 jobs:
   ai:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - name: Hourly slot?
         id: gate
@@ -53,5 +53,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}   # optional: last backup
           FORCE: ${{ github.event.inputs.force }}
         run: python -m desk.ai_view

@@ -915,8 +915,8 @@ function aiBox(sym, ai, callDoc) {
     h("div", { class: "gx-why" }, x.strategy_note || x.strategy_why || x.why || "–"),
     x.strategy_when ? h("div", { class: "gx-watch" }, h("strong", null, "When: "), x.strategy_when) : null,
     isNum(x.confidence) ? h("div", { class: "gx-conf" }, h("span", null, "Confidence"), h("span", { class: "gx-track" }, h("i", { style: `width:${Math.max(0, Math.min(100, x.confidence))}%` })), h("strong", null, `${x.confidence}/100`)) : null,
-    h("div", { class: "note" }, scored.length ? `Past calls right: ${ok} of ${scored.length} (50% = a coin)` : "No scored calls yet"),
-    ai.error ? h("div", { class: "note" }, `Gemini did not answer at ${when(ai.error_at)}; this is the last good view.`) : null);
+    h("div", { class: "note" }, scored.length ? `Past calls right: ${ok} of ${scored.length} (50% = a coin)` : "No scored calls yet", ai.model ? ` · by ${/nemotron/i.test(ai.model) ? "Nemotron (backup)" : ai.model}` : ""),
+    ai.error ? h("div", { class: "note" }, `The AI did not answer at ${when(ai.error_at)}; this is the last good view.`) : null);
 }
 function greeksRead(sym, expiry, sig, chains = null, aiEl = null) {
   const v = viewFor(sig, sym, expiry), own = viewFor(sig, sym);
@@ -1859,7 +1859,7 @@ function viewReadme(app) {
 
     sec("AI view on the F&O Index Screener (Google Gemini, free tier)", "In the box beside the Greeks' preference since 24 Dec 2026; the AI View tab was removed the same day",
       list([
-        "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), Gemini reads what the desk already has: the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, the index rules' reading, your index trades and how its earlier calls turned out. It is not shown the Greeks' preference, so the box is a second opinion. If Gemini is busy, the :45 snapshot tries again and the last good view stays with its time.",
+        "Once an hour, after the index snapshot at about :30 (9:30 am – 2:30 pm), Gemini reads what the desk already has: the option chain around ATM with Greeks, today's Greeks trend, hourly / daily / 15-min candles, the index rules' reading, your index trades and how its earlier calls turned out. It is not shown the Greeks' preference, so the box is a second opinion. If every Gemini model is busy, NVIDIA's free Nemotron model on OpenRouter answers instead (your trades are not sent to it), and the box shows the model's name. If that fails too, the :45 snapshot tries again and the last good view stays with its time.",
         "For each index it gives a view (Bullish, Bearish, Range, Stand aside) and one type of trade: Short Strangle, Calendar Spread, Bull Put Spread, Bear Call Spread, Bull Call Spread, Bear Put Spread, Long Call, Long Put, Long Future + Put, Short Future + Call or No trade, with when and why.",
         "The desk blocks a strategy that breaks your rules and shows No trade with the reason: a strangle outside weekly NIFTY / SENSEX options, a naked Long Call or Long Put on rich premium, a credit spread or strangle on very low premium, a calendar when its conditions are not met, or a trade against the AI's own view.",
         "Past calls: Bullish / Bearish is right when the index moved that way by 3:15 pm; Range is right when it stayed within 0.67× the expected move left in the day. 50% is no better than a coin, and calls of one day overlap, so wait for a few weeks before trusting it.",
