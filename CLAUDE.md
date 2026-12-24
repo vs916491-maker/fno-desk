@@ -33,7 +33,7 @@ One website combining the F&O stock screener and the index OI desk. Cloud-only: 
 - `desk/ai_view.py` – AI View (Gemini): input builder, prompt, number check (sentences with numbers not in the data dropped), `check_plan()` / `check_idea()`, `log_v4()`; `--dry DIR --answer FILE --at` = offline test
 - `desk/ai_plans.py` – the snapshot's part of the AI View: `check_triggers()` (trigger plans), `score_calls()` (hourly calls at 15:15), `call_summary()`
 - `desk/ai_review.py` – Friday review: last 4 weeks of `index_ideas` (v4 / ai_plan / ai_v4), `signal_log` Top 5 (v2 pass), his stock trades (`trades` kind stock) and index trades, the `V4_*`/`BB_*`/`S2_*`/`WARN_*` + AI settings → ≤ 3 suggestions per area (index_v4, ai_view, stock_v2) with evidence; config keys checked, < 10 trades = "thin evidence"; doc `ai_review` {latest, history[8]}; suggestions only
-- `desk/openrouter.py` – last backup of the AI View only (24 Dec 2026, his choice): free Nemotron models on OpenRouter when every Gemini model fails; secret `OPENROUTER_API_KEY` (missing = skipped); his trades are never sent; free list changes, update `MODELS`
+- `desk/openrouter.py` – last backup of the AI View only (24 Dec 2026, his choice): free Nemotron 3.5 Super (thinking off, ~40 s) on OpenRouter when every Gemini model fails; secret `OPENROUTER_API_KEY` (missing = skipped); his trades are never sent; free list changes, update `MODELS`
 - `desk/gemini.py` – shared Gemini client + number check (used by ai_view and ai_review)
 - `desk/journal.py` – closes open trades; `desk/cash_journal.py` – Sector Strength cash trades
 - `desk/config.py` – **all rule thresholds in one place**

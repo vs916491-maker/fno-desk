@@ -13,7 +13,9 @@ import requests
 from .gemini import BUSY
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
-MODELS = ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
+# Nemotron 3.5 Lightning was tried on 24 Dec 2026 and left out: it explained a bear put spread the wrong way round.
+MODELS = ["nvidia/nemotron-3.5-super-vl:free"]
+# Thinking is off: on the real prompt it used the whole answer limit (390 s, cut off); without it 40-77 s (24 Dec 2026).
 PRIVATE_KEYS = ("his_index_trades",)
 
 
@@ -55,7 +57,7 @@ def ask(key: str, prompt: str, system: str, deadline: float, good=lambda res: Tr
             break
         end = time.time() + (left * 0.6 if n < len(MODELS) - 1 else left)      # leave time for the next model
         try:
-            code, raw = _post(key, {"model": m, "temperature": 0.3, "max_tokens": 16384, "reasoning": {"effort": "low"},
+            code, raw = _post(key, {"model": m, "temperature": 0.3, "max_tokens": 16384, "reasoning": {"enabled": False},
                                     "messages": [{"role": "system", "content": system},
                                                  {"role": "user", "content": prompt + "\n\nAnswer with the JSON object only."}]}, end)
             j = json.loads(raw.decode("utf-8", "replace").strip() or "{}")
