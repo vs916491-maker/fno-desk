@@ -5,7 +5,7 @@
 Every Friday at about 4:15 pm IST (Supabase pg_cron -> workflow ai-review.yml; GitHub schedule as a backup) Gemini
 reviews the last weeks of results and suggests improvements to:
   - the index rules v4 (Index Track Record),
-  - the AI View itself (its own ideas, its verdicts on the v4 cards, its confidence cut-off and checks),
+  - the AI View itself (its own plans and hourly calls, its verdicts on the v4 cards, its confidence cut-off and checks),
   - the stock screener rules v2 (Stock Track Records vs his own My Stock Trades).
 Suggestions are shown on the AI View tab only. Nothing changes until he approves a change and asks for it.
 Every suggestion carries its evidence (number of trades); config keys it names are checked against desk/config.py.
@@ -20,7 +20,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ai_view, config, store
+from . import ai_plans, ai_view, config, store
 from .gemini import BUSY, allowed_numbers, gemini, pick_model, scrub
 
 DOC = "ai_review"
@@ -39,7 +39,7 @@ def config_numbers() -> dict:
             v = getattr(config, k)
             if isinstance(v, (int, float, str, bool, tuple, list, dict)) and len(json.dumps(v, default=str)) < 400:
                 out[k] = v
-    for k in ("AI_MIN_CONF", "AI_MAX_IDEAS", "AI_INTRADAY_PER_DAY", "AI_CHAIN_STRIKES"):
+    for k in ("AI_MIN_CONF", "AI_MAX_PLANS", "AI_INTRADAY_PER_DAY", "AI_CHAIN_STRIKES", "AI_MIN_COST_X", "AI_CHASE_MAX"):
         out[f"ai_view.{k}"] = getattr(ai_view, k)
     return out
 
@@ -53,9 +53,11 @@ def index_rows(db, since: str, week_start: str) -> list:
     out = []
     for r in rows:
         i = r.get("info") or {}
-        if i.get("ruleset") not in ("v4", ai_view.RS, ai_view.RS_V4):
+        rs = i.get("ruleset")
+        # verdicts before 24 Dec 2026 (Agree / Partly / Disagree) and the old iron condors ("ai") are a closed chapter
+        if rs not in ("v4", ai_view.RS_PLAN, ai_view.RS_V4) or (rs == ai_view.RS_V4 and i.get("verdict") not in ai_view.VERDICTS):
             continue
-        out.append({"set": {"v4": "rules_v4", ai_view.RS: "ai_own", ai_view.RS_V4: "v4_card_rated_by_ai"}[i["ruleset"]],
+        out.append({"set": {"v4": "rules_v4", ai_view.RS_PLAN: "ai_plan", ai_view.RS_V4: "v4_card_rated_by_ai"}[i["ruleset"]],
                     "this_week": str(r["day"]) >= week_start, "day": r["day"], "mode": r["mode"], "symbol": r["symbol"],
                     "strategy": r["strategy"], "bias": r["bias"], "kind": i.get("kind"), "role": i.get("role"),
                     "ai_verdict": i.get("verdict"), "ai_confidence": i.get("confidence"), "premium": i.get("premium"),
@@ -120,14 +122,20 @@ Rules:
 - Prefer removing what loses over adding complexity. Say what is working and should be left alone.
 - Respect his known views: price action first, OI second; no option buying unless a sharp breakout or a volatility
   spike; premium selling on range days; no strangles on swing; he books profit when the trend halts.
-- Compare: v4 cards the AI rated Agree vs Partly vs Disagree (does the AI's judgement add value?), AI's own ideas vs
-  rules v4, the stock Top 5 (record) vs his own stock trades (what does he do differently that works?).
+- How to read the AI's verdicts: Take = it would trade the card, Skip = it would not, Wait = not yet. The card is tracked
+  whatever the verdict. Cards rated Skip that LOST money = the AI was RIGHT; cards rated Skip that MADE money = the AI was
+  WRONG. The verdicts add value only if Take does better than Skip.
+- A v4 idea and its alternative are the same market view. The summary counts main ideas only; the alternatives are in
+  their own summary. Never add the two together or count them as two trades.
+- Swing ideas are marked test only on the site (not traded) and are still logged.
+- ai_hourly_calls: share of its Bullish / Bearish / Range calls that were right by 15:15; 50% = a coin.
+- Compare: Take vs Skip vs Wait, the AI's own plans vs rules v4, the stock Top 5 (record) vs his own stock trades (what does he do differently that works?).
 - Personal analysis, not advice. Reply with JSON only, exactly in the schema."""
 
 SCHEMA = """Return JSON:
 {
  "summary": "3-5 sentences: how the week went across index rules v4, the AI and the stock screener",
- "scorecard": {"index_v4": "1 sentence", "ai_own_ideas": "1 sentence", "ai_verdicts_on_v4": "1 sentence: did Agree beat Disagree?",
+ "scorecard": {"index_v4": "1 sentence", "ai_own_ideas": "1 sentence on its own plans and hourly calls", "ai_verdicts_on_v4": "1 sentence: did Take beat Skip?",
                "stock_v2": "1 sentence", "his_stock_trades": "1 sentence"},
  "suggestions": [{"area": "index_v4|ai_view|stock_v2", "title": "short", "change": "the exact change",
                   "config_key": "a key from config_numbers or null", "current": "current value or null", "proposed": "new value or null",
@@ -173,8 +181,10 @@ def main():
     stk, his = stock_rows(db, since, week_start)
     inp = {
         "review_date": now.strftime("%Y-%m-%d (%A)"), "week_starts": week_start, "window_from": since,
-        "index_summary_by_set_mode_strategy": summarise(idx, ("set", "mode", "strategy")),
+        "index_summary_by_set_mode_strategy": summarise([r for r in idx if r["role"] != "alternative"], ("set", "mode", "strategy")),
+        "index_summary_v4_alternatives_same_views": summarise([r for r in idx if r["role"] == "alternative"], ("mode", "strategy")),
         "index_summary_ai_verdicts": summarise([r for r in idx if r["set"] == "v4_card_rated_by_ai"], ("ai_verdict",)),
+        "ai_hourly_calls": ai_plans.call_summary((ai_view.get_doc(db, "ai_calls") or {}).get("calls") or [], since),
         "index_trades_finished": idx,
         "stock_top5_summary_by_tab_rank": summarise(stk, ("tab", "rank"), "net_pct", "net_pct_sum"),
         "stock_top5_finished_net_pct": stk,

@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import config, edge, engine, greeks, idx_record, journal, regime, store, strategies
+from . import ai_plans, config, edge, engine, greeks, idx_record, journal, regime, store, strategies
 from .sources import BSE, NSE, yahoo_chart, yahoo_quote
 
 IST = ZoneInfo(config.TZ)
@@ -316,7 +316,9 @@ def main() -> int:
                         hh = hh[pd.to_datetime(hh.ts).dt.strftime("%H:%M") >= config.V4_REF_TIME]
                         iv_ref = float(hh.atm_iv.iloc[0]) if not hh.empty and hh.atm_iv.notna().iloc[0] else None
                     iv_ref = iv_ref or vol.get("atm_iv")
-                    v["regime"] = regime.intraday_regime(path, vix_path, iv_ref, float(c["spot"]), vix_last, vix_prev, vix_usual, t)
+                    v["regime"] = regime.intraday_regime(path, vix_path, iv_ref, float(c["spot"]), vix_last, vix_prev, vix_usual, t,
+                                                         q.get("prev_close") or (float(closes.iloc[-1]) if closes is not None and len(closes) else None),
+                                                         v.get("score"))
                 v["ideas"] = strategies.build_ideas(v, g, info, fut, lvc, t)
                 v["best"] = next((i["strategy"] for i in v["ideas"] if i["ok"]), None)
                 views[mode][sym] = v
@@ -402,6 +404,11 @@ def main() -> int:
         rec["logged"] = idx_record.log_ideas(db, [v for m in views.values() for v in m.values()], lots, ts, day_s)
     except Exception as exc:  # noqa: BLE001
         problems.append(f"index track record (run supabase/013_index_greeks.sql once): {type(exc).__name__}: {exc}"[:240])
+    try:                                             # AI View: conditional plans + scoring of its hourly calls (24 Dec 2026)
+        rec["ai_plans"] = ai_plans.check_triggers(db, spots, views, lots, t, ts)
+        rec["ai_calls"] = ai_plans.score_calls(db, spots, t)
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"AI plans: {type(exc).__name__}: {exc}"[:200])
     itr_closed = 0
     try:
         marks, itr_closed = idx_record.mark_trades(db, mk, t)

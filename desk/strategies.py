@@ -272,14 +272,16 @@ def build_ideas(view: dict, g: pd.DataFrame, info: dict, fut: dict | None, level
                         f"{config.V4_SELL_STOP * 100:.0f}% of the credit, or at {config.INTRADAY_EXIT_TIME}.",
                         {"stop_pnl": -config.V4_SELL_STOP * credit, "target_pnl": None,
                          "exit_band": rg.get("band"), "exit_vix": rg.get("vix_exit")})
-        elif rg.get("state") == "flip":
+        elif rg.get("state") == "flip" and rg.get("flip_side"):      # side 0 (VIX spike, direction unclear) = wait
             fresh = (rg.get("flip_age") or 0) <= config.V4_DIR_FRESH_MIN
             ok_time = rg.get("flip_ts", "")[11:16] <= config.V4_DIR_UNTIL
             side = rg["flip_side"]
             risk = config.V4_DIR_STOP_EM * rg["em"]
             spiking = "VIX" in rg.get("flip_reason", "") or (view.get("vol") or {}).get("trend") == "expanding"
             directional(side, spot - side * risk, spot + side * config.ST_TARGET_R * risk, spiking,
-                        f"Range broke {'up' if side > 0 else 'down'} at {rg['flip_ts'][11:16]} ({rg['flip_reason']})"
+                        (f"VIX spike at {rg['flip_ts'][11:16]}, market {'up' if side > 0 else 'down'} on the day and the score agrees ({rg['flip_reason']})"
+                         if rg.get("flip_kind") == "vix" else
+                         f"Range broke {'up' if side > 0 else 'down'} at {rg['flip_ts'][11:16]} ({rg['flip_reason']})")
                         + ("; VIX/IV spiking, so futures + hedge first" if spiking else ""),
                         f"square off by {config.INTRADAY_EXIT_TIME}", "intraday")
             for i in ideas:

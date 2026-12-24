@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from . import config, costs, regime
+from . import config, costs, regime, strategies
 
 
 def _sign(l) -> int:
@@ -137,6 +137,70 @@ def top5(views: list[dict]) -> list[dict]:
     return cards[:5]
 
 
+SKIP = "skipped at entry: "
+
+
+def skipped(r: dict) -> bool:
+    return r.get("status") == "void" and str(r.get("exit_reason") or "").startswith(SKIP)
+
+
+def recheck(r: dict, mk: Marker, spots: dict, vix: float | None) -> str | None:
+    """Second look at the fill, 15 minutes after the idea was made (24 Dec 2026). A short strangle is moved to the
+    same number of strikes around the ATM of now (the drift left the short put next to spot on 4 of 15 trades) and
+    dropped when the day has already flipped. The v4 intraday directional stop is a distance from the entry, so stop and
+    target move with the fill (skipped only when spot is already past the stop). Swing and AI-plan stops sit at chart
+    levels: those ideas are skipped when spot is too near the stop or the reward is gone. Changes r (legs, rules, name, info) in place; returns the reason to skip, or None."""
+    sym, rules, info = r["symbol"], r.get("rules") or {}, r.get("info") or {}
+    sp = spots.get(sym)
+    if not sp:
+        return None
+    if r["strategy"] == "strangle":
+        band = rules.get("exit_band")
+        if band and not (band[0] <= sp <= band[1]):
+            return f"spot {sp:,.0f} left the range band before the fill"
+        if rules.get("exit_vix") and vix and vix >= rules["exit_vix"]:
+            return f"India VIX {vix:.2f} spiked before the fill"
+        legs = r["legs"]
+        pe, ce = next(l for l in legs if l["type"] == "PE"), next(l for l in legs if l["type"] == "CE")
+        g, gi = mk.g.get((sym, str(pe["expiry"]))) or (None, None)
+        if g is None:
+            return None
+        half = (float(ce["strike"]) - float(pe["strike"])) / 2
+        k = strategies._atm(g, gi.get("fwd") or sp)
+        if not k or k == (float(ce["strike"]) + float(pe["strike"])) / 2:
+            return None
+        new = [strategies.leg_at(g, "PE", k - half, "SELL", str(pe["expiry"])), strategies.leg_at(g, "CE", k + half, "SELL", str(pe["expiry"]))]
+        if not all(new):
+            return "no price at the re-centred strikes"
+        info["recentred_from"] = f"{pe['strike']:,.0f} PE / {ce['strike']:,.0f} CE"
+        for l, n in zip((pe, ce), new):
+            l["strike"], l["ltp"] = n["strike"], n["ltp"]
+        credit = new[0]["ltp"] + new[1]["ltp"]
+        rules["stop_pnl"] = round(-config.V4_SELL_STOP * credit, 2)
+        info["net"] = round(credit, 2)
+        r["name"] = f"Short strangle {new[0]['strike']:,.0f} PE / {new[1]['strike']:,.0f} CE"
+        r["rules"], r["info"] = rules, info
+        return None
+    st, tg, sp0 = rules.get("spot_stop"), rules.get("spot_target"), info.get("spot")
+    if not st or not tg:
+        return None
+    side = 1 if tg > st else -1
+    risk, reward = (sp - st) * side, (tg - sp) * side
+    if risk <= 0:
+        return f"spot {sp:,.0f} is already past the stop {st:,.0f}"
+    if r.get("mode") == "intraday" and info.get("ruleset") in ("v4", "ai_v4") and sp0:
+        d = sp - float(sp0)
+        rules["spot_stop"], rules["spot_target"] = round(st + d, 1), round(tg + d, 1)
+        info["levels_moved"] = round(d, 1)
+        r["rules"], r["info"] = rules, info
+        return None
+    if sp0 and risk < config.V4_FILL_MIN_RISK * abs(float(sp0) - st):
+        return f"spot {sp:,.0f} is only {risk:,.0f} points from the stop {st:,.0f} (planned {abs(float(sp0) - st):,.0f})"
+    if reward < config.V4_FILL_MIN_RR * risk:
+        return f"reward {reward:,.0f} is under {config.V4_FILL_MIN_RR:g}x the risk {risk:,.0f} from {sp:,.0f}"
+    return None
+
+
 def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
     """Insert the Top 5 cards of this snapshot (main idea + the card's alternative; his rule, 8 Dec 2026), status
     pending, filled at the next snapshot. Rule set v4: intraday NIFTY / SENSEX at most one short strangle and one
@@ -144,7 +208,8 @@ def log_ideas(db, views: list[dict], lots: dict, ts: str, day_s: str) -> int:
     in |v4; info.top_rank = the card's rank, info.role = main / alternative."""
     rs = config.RULESET
     try:
-        today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{rs}", "select": "mode,symbol,strategy,info"})
+        today = db.select("index_ideas", {"day": f"eq.{day_s}", "key": f"like.*|{rs}", "select": "mode,symbol,strategy,info,status,exit_reason"})
+        today = [r for r in today if not skipped(r)]        # skipped at the fill: may be offered again while still fresh
         live = db.select("index_ideas", {"status": "in.(pending,open)", "key": f"like.*|{rs}", "select": "mode,symbol"})
     except Exception:  # noqa: BLE001
         today, live = [], []
@@ -220,6 +285,12 @@ def _update_one(db, r: dict, mk: Marker, spots: dict, now: datetime, ts: str, hm
             db.update("index_ideas", {"id": f"eq.{r['id']}"}, {"status": "void", "exit_reason": "not filled before its time exit", "exit_ts": ts})
             out["void"] += 1
             return
+        why = recheck(r, mk, spots, vix)
+        if why:
+            db.update("index_ideas", {"id": f"eq.{r['id']}"}, {"status": "void", "exit_reason": (SKIP + why)[:200], "exit_ts": ts})
+            out["void"] += 1
+            return
+        vals.update({"name": r.get("name"), "rules": r.get("rules") or {}, "info": r.get("info") or {}})
         fills = [mk.leg(sym, l) for l in legs]
         if any(f is None for f in fills):
             db.update("index_ideas", {"id": f"eq.{r['id']}"}, {"status": "void", "exit_reason": "no price to fill", "exit_ts": ts})
@@ -228,6 +299,10 @@ def _update_one(db, r: dict, mk: Marker, spots: dict, now: datetime, ts: str, hm
         for l, f in zip(legs, fills):
             l["entry"] = f["ltp"]
         net = sum(_sign(l) * float(l.get("qty") or 1) * l["entry"] for l in legs if l["type"] != "FUT")
+        rl = r.get("rules") or {}
+        if (r.get("info") or {}).get("ruleset") == "ai_plan" and rl.get("pnl_target"):   # planned earlier: take profit from the real fill
+            rl["target_pnl"] = round(net if r["strategy"] == "long_option" else config.V4_CS_TAKE * -net, 2)
+            vals["rules"] = rl
         vals.update({"status": "open", "entry_ts": ts, "legs": legs, "entry_net": round(net, 2),
                      "entry_spot": spots.get(sym)})
         r.update(vals)
