@@ -55,4 +55,4 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}   # optional: last backup
           FORCE: ${{ github.event.inputs.force }}
-        run: python -m desk.ai_view
+        run: PYTHONPATH=. python research/test_openrouter.py
