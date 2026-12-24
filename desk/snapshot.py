@@ -51,6 +51,16 @@ def chain_rows(ts: str, symbol: str, expiry: date, kind: str, spot: float, df: p
     return rows
 
 
+def far_term(far: dict | None, near_iv, near_exp, t) -> dict:
+    """Later expiry's ATM IV and open interest near spot, for the calendar check."""
+    if not far:
+        return regime.term_structure(near_iv, near_exp, None, None, 0, t)
+    _, info = greeks.chain_greeks(far["df"], far["spot"], far["expiry"], t)
+    x = far["df"].assign(d=(far["df"].strike - far["spot"]).abs()).nsmallest(5, "d")
+    oi = float(x.ce_oi.fillna(0).sum() + x.pe_oi.fillna(0).sum())
+    return regime.term_structure(near_iv, near_exp, info.get("atm_iv"), far["expiry"], oi, t)
+
+
 def frame(rows: list[dict]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
@@ -87,6 +97,7 @@ def main() -> int:
     chains: dict[tuple[str, str], dict] = {}     # (symbol, kind) -> {expiry, spot, df}
     nearest: dict[str, date] = {}
     fut_rows, chain_store, pcr_rows = [], [], []
+    far_chains: dict[str, dict] = {}                       # later expiry for the calendar check: read, not stored
     for sym, meta in config.INDICES.items():
         try:
             exps = bse.expiries() if meta["exchange"] == "BSE" else nse.expiries(sym)
@@ -117,6 +128,14 @@ def main() -> int:
             for exp, (df, spot) in fetched.items():
                 kinds = [k for k, e in wanted.items() if e == exp]
                 chain_store += chain_rows(ts, sym, exp, "+".join(kinds), spot, df)
+            near = wanted.get("weekly") or wanted["monthly"]
+            far = next((e for e in engine.monthly_expiries(exps) if near and (e - near).days >= config.CAL_FAR_DAYS), None)
+            if far:
+                try:
+                    df, spot = fetched[far] if far in fetched else (bse.chain(far) if meta["exchange"] == "BSE" else nse.chain(sym, far))
+                    far_chains[sym] = {"expiry": far, "spot": spot, "df": df}
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"{sym} later expiry (calendar check only): {type(exc).__name__}: {exc}"[:200])
         except Exception as exc:  # noqa: BLE001
             problems.append(f"{sym} option chain: {type(exc).__name__}: {exc}"[:240])
         try:
@@ -306,6 +325,11 @@ def main() -> int:
                 vol = v["vol"]
                 lvl, why = regime.premium_level(vol.get("atm_iv"), vol.get("rv10"), vol.get("vix_rank"))
                 v["premium"] = {"level": lvl, "note": why}
+                if mode == "intraday":
+                    try:
+                        v["term"] = far_term(far_chains.get(sym), vol.get("atm_iv"), c["expiry"], t)
+                    except Exception as exc:  # noqa: BLE001
+                        problems.append(f"{sym} calendar check: {type(exc).__name__}: {exc}"[:160])
                 if mode == "swing":
                     v["swing_setup"] = regime.swing_setup(hourly.get(sym), t, float(c["spot"]), m15.get(sym),
                                                           fo_today(sym, str(mon["expiry"]) if mon else str(c["expiry"])))

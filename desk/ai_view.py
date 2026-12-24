@@ -56,7 +56,7 @@ VERDICTS = ("Take", "Skip", "Wait")  # until 24 Dec 2026: Agree / Partly / Disag
 STRATEGIES = ("long_option", "debit_spread", "credit_spread", "futures_hedge")
 TEXT_KEYS = ("headline", "summary", "why", "rules_comment", "watch", "risks", "lessons", "comment", "strategy_when", "strategy_why")
 # the AI's strategy per index, shown beside "What the Greeks prefer" (24 Dec 2026, his request): the type of trade only
-INDEX_STRATEGIES = {"Short Strangle": 0, "Bull Put Spread": 1, "Bear Call Spread": -1, "Bull Call Spread": 1,
+INDEX_STRATEGIES = {"Short Strangle": 0, "Calendar Spread": 0, "Bull Put Spread": 1, "Bear Call Spread": -1, "Bull Call Spread": 1,
                     "Bear Put Spread": -1, "Long Call": 1, "Long Put": -1, "Long Future + Put": 1, "Short Future + Call": -1, "No trade": 0}
 
 # ---------------------------------------------------------------- helpers
@@ -134,6 +134,7 @@ def view_summary(v: dict) -> dict:
         | {"state": vol.get("state"), "trend": vol.get("trend"), "note": vol.get("note")},
         "premium_level": (v.get("premium") or {}).get("level"), "premium_note": (v.get("premium") or {}).get("note"),
         "put_skew_25d": r2(v.get("rr25")),
+        "calendar_check": v.get("term"),
         "gamma": {k: gm.get(k) for k in ("regime", "put_wall", "call_wall", "pin", "near_pin", "note")},
         "oi_levels": {k: lv.get(k) for k in ("pcr", "support", "resistance", "max_pain", "state", "fut_ltp", "fut_pct", "fut_expiry")},
         "factors": [{"factor": f.get("factor"), "reading": f.get("reading"), "note": f.get("note"), "points": f.get("points"),
@@ -357,7 +358,7 @@ SCHEMA = """Return JSON:
             "summary": "3-5 sentences: what price, OI, Greeks and volatility say across the indices"},
  "indices": {"NIFTY": {"view": "Bullish|Bearish|Range|Stand aside", "confidence": 0-100,
                        "why": "2-3 sentences (price action first, then OI / Greeks / volatility)",
-                       "strategy": "Short Strangle|Bull Put Spread|Bear Call Spread|Bull Call Spread|Bear Put Spread|Long Call|Long Put|Long Future + Put|Short Future + Call|No trade",
+                       "strategy": "Short Strangle|Calendar Spread|Bull Put Spread|Bear Call Spread|Bull Call Spread|Bear Put Spread|Long Call|Long Put|Long Future + Put|Short Future + Call|No trade",
                        "strategy_when": "under 12 words: 'now', or the price event to wait for",
                        "strategy_why": "1 sentence under 25 words: why this structure fits price, IV and gamma",
                        "watch": "1 sentence: the trigger that would change your view"},
@@ -374,6 +375,8 @@ SCHEMA = """Return JSON:
 "strategy" is the type of trade you would use on that index now, or on the event in strategy_when. It must fit your view.
 Bull Put Spread and Bear Call Spread collect premium (credit); Bull Call Spread and Bear Put Spread pay it (debit). A debit
 spread fits a directional move when premium is rich or IV is falling, where a naked Long Call or Long Put is too expensive.
+Calendar Spread = sell the near expiry, buy the later one at the same strike: only when calendar_check.ok is true, the
+index is pinned (gamma regime "range"), IV is not expanding and premium is not rich.
 Short Strangle only on NIFTY / SENSEX (weekly options) on a calm range day with enough premium; on the other three use a
 credit spread. No naked Long Call / Long Put when premium is rich. No Short Strangle and no credit spread when
 premium_level is "low": the seller collects too little. "No trade" is a good answer. Give one for all 5 indices.
@@ -387,6 +390,13 @@ bearish one close_below under spot now. Structures:
  futures_hedge = FUT BUY + BUY PE (bullish) or FUT SELL + BUY CE (bearish), hedge strike about 0.20-0.50 delta with good OI.
  spot_stop and spot_target are index levels on the right sides of the TRIGGER level, reward at least 1.5 x risk measured
  from the trigger, reachable today."""
+
+
+def calendar_ok(v: dict) -> bool:
+    """Same test as greekPref() in site/app.js."""
+    return bool((v.get("term") or {}).get("ok") and (v.get("gamma") or {}).get("regime") == "range"
+                and (v.get("vol") or {}).get("trend") != "expanding" and (v.get("premium") or {}).get("level") != "rich"
+                and (v.get("regime") or {}).get("state") != "flip")
 
 
 def check_strategies(indices, ss: dict) -> None:
@@ -407,6 +417,8 @@ def check_strategies(indices, ss: dict) -> None:
             why = "no naked buying on rich premium"
         elif st in ("Bull Put Spread", "Bear Call Spread", "Short Strangle") and (v.get("premium") or {}).get("level") == "low":
             why = "premium is very low, selling pays too little"
+        elif st == "Calendar Spread" and not calendar_ok(v):
+            why = "a calendar needs a pinned index, IV not rising, premium not rich and near-expiry IV above the later one"
         elif want and side and side != want:
             why = f"it does not fit the AI's own {x.get('view')} view"
         if why:
