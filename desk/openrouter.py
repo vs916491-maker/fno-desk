@@ -13,7 +13,8 @@ import requests
 from .gemini import BUSY
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
-MODELS = ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
+# Nemotron 3.5 Lightning was tried on 24 Dec 2026 and left out: it explained a bear put spread the wrong way round.
+MODELS = ["nvidia/nemotron-3.5-super-vl:free"]
 # Thinking is off: on the real prompt it used the whole answer limit (390 s, cut off); without it 40-77 s (24 Dec 2026).
 PRIVATE_KEYS = ("his_index_trades",)
 
