@@ -373,7 +373,8 @@ SCHEMA = """Return JSON:
 }
 "strategy" is the type of trade you would use on that index now, or on the event in strategy_when. It must fit your view.
 Short Strangle only on NIFTY / SENSEX (weekly options) on a calm range day with enough premium; on the other three use a
-credit spread. No naked Long Call / Long Put when premium is rich. "No trade" is a good answer. Give one for all 5 indices.
+credit spread. No naked Long Call / Long Put when premium is rich. No Short Strangle and no credit spread when
+premium_level is "low": the seller collects too little. "No trade" is a good answer. Give one for all 5 indices.
 "view" is your call for the rest of today, from now to 15:15; it is scored at 15:15.
 Give a v4_comments entry for every card in rule_engine_v4_top5_cards (empty list if there are none).
 "confidence" of a plan = how likely it is to reach the target before the stop once triggered; plans under 60 are shown but
@@ -402,6 +403,8 @@ def check_strategies(indices, ss: dict) -> None:
             why = "strangles only on weekly NIFTY / SENSEX options"
         elif st in ("Long Call", "Long Put") and (v.get("premium") or {}).get("level") == "rich":
             why = "no naked buying on rich premium"
+        elif st in ("Bull Put Spread", "Bear Call Spread", "Short Strangle") and (v.get("premium") or {}).get("level") == "low":
+            why = "premium is very low, selling pays too little"
         elif want and side and side != want:
             why = f"it does not fit the AI's own {x.get('view')} view"
         if why:
@@ -529,6 +532,8 @@ def check_idea(x: dict, ss: dict, gch: dict, now: datetime, ref: float) -> tuple
             return None, "debit spread: buy the nearer strike"
         bias = "BULLISH" if t == "CE" else "BEARISH"
     elif strat == "credit_spread":
+        if prem == "low":
+            return None, "his rule: no credit spread when premium is very low"
         if not (len(legs) == 2 and len(buys) == 1 and len(sells) == 1 and buys[0]["type"] == sells[0]["type"]):
             return None, "credit spread = SELL + BUY of the same type"
         t = sells[0]["type"]
