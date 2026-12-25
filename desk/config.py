@@ -55,6 +55,15 @@ PCR_SLOPE_MIN_SPAN_MIN = 45
 # ------------------------------------------------------------------ Rule 3: futures build-up
 FUT_FLAT_PCT = 0.10
 
+# ------------------------------------------------------------------ NIFTY boxes on the stock screener (25 Dec 2026, desk/pulse.py)
+# Display only. Cut-offs set from 266 fifteen-minute readings, 10-24 Dec 2026: a third (options) to just over half (futures) read Indecisive.
+PULSE_MIN_GAP = 10                # minutes; a snapshot closer than this is not "the one before"
+PULSE_STRIKES = 10                # options: ATM +/- 10 strikes (500 points)
+PULSE_OPT_15_NET = 1.0            # options, 15 min: |put change - call change| below this % of OI there = Indecisive
+PULSE_OPT_DAY_NET = 5.0           # options, today: the same, since yesterday's close
+PULSE_FUT_15_PX = 0.05            # futures, 15 min: price move below this % = Indecisive
+PULSE_FUT_15_OI = 0.05            # futures, 15 min: OI change below this % = Indecisive
+
 # ------------------------------------------------------------------ swing (monthly) score
 MONTHLY_MIN_SCORE = 2.5           # of +/-5
 STRONG_EXTRA = 1.0

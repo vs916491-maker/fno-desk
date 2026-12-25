@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import ai_plans, config, edge, engine, greeks, idx_record, journal, regime, store, strategies
+from . import ai_plans, config, edge, engine, greeks, idx_record, journal, pulse, regime, store, strategies
 from .sources import BSE, NSE, yahoo_chart, yahoo_quote
 
 IST = ZoneInfo(config.TZ)
@@ -403,6 +403,14 @@ def main() -> int:
                 "rows": df[["strike", "ce_oi", "ce_coi", "ce_ltp", "ce_iv", "ce_vol",
                             "pe_oi", "pe_coi", "pe_ltp", "pe_iv", "pe_vol"]].round(2).values.tolist(),
             })
+
+    try:                                             # NIFTY boxes on the stock screener (25 Dec 2026)
+        near, mon = chains.get(("NIFTY", "weekly")), chains.get(("NIFTY", "monthly"))
+        nf = futs_all[futs_all.symbol == "NIFTY"] if not futs_all.empty else pd.DataFrame()
+        fd = engine.futures_day(nf, today, mon["expiry"] if mon else None) if not nf.empty else None
+        db.put_doc("nifty_pulse", pulse.build(ts, today, today_snaps("NIFTY", near["expiry"]) if near else None, nf, fd))
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"NIFTY boxes: {type(exc).__name__}: {exc}"[:200])
 
     trend = trends.get("NIFTY")   # kept as its own key for older pages
 
