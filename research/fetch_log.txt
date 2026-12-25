@@ -1,0 +1,6 @@
+futures instruments 669 {'weekly': False, 'segment': 'NSE_FO', 'name': 'VEDANTA LIMITED', 'exchange': 'NSE', 'expiry': 1798568999000, 'instrument_type': 'FUT', 'asset_symbol': 'VEDL', 'underlying_symbol': 'VEDL', 'instrument_key': 'NSE_FO|59150', 'lot_size': 1150, 'freeze_quantity': 97750.0, 'exchange_token': '59150', 'minimum_lot': 1150, 'asset_key': 'NSE_EQ|INE205A01025', 'underlying_key': 'NSE_EQ|INE205A01025', 'tick_size': 1.0, 'asset_type': 'EQUITY', 'underlying_type': 'EQUITY', 'trading_symbol': 'VEDL FUT 29 DEC 26', 'strike_price': 0.0, 'qty_multiplier': 1.0}
+probe 728 [('VEDL', datetime.date(2026, 12, 29), '2026-12-04T15:30', 238.85, 185150, 51561400), ('VEDL', datetime.date(2026, 12, 29), '2026-12-04T15:15', 239.01, 172500, 51620050)] []
+fut rows 424546 220 2026-11-16T09:15 2026-12-24T15:30
+errors 0 []
+15m 326280 218 2026-09-28 09:15:00 2026-12-24 15:30:00 {'NIFTYFPI'}
+60m 183170 218 2026-06-25 09:15:00 2026-12-24 15:30:00 {'NIFTYFPI'}
