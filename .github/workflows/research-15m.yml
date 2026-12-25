@@ -1,0 +1,20 @@
+name: Research - 15m candles and OI
+on:
+  push:
+    branches: [research-15m]
+    paths: ["research/fetch_15m.py", ".github/workflows/research-15m.yml"]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=. python research/fetch_15m.py 2>&1 | tee research/fetch_log.txt
+      - run: |
+          git config user.name research-bot; git config user.email research@users.noreply.github.com
+          git add -f research && git commit -qm "Research data: 15m candles and futures OI" && git push
