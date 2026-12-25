@@ -493,7 +493,29 @@ function oiText(c, label) {
   if (c.ok) return `${label}: OI ${pct(c.oi_pct, 2)} = ${c.mult}x usual (${pct(c.usual, 2, false)})`;
   return `${label}: ${c.why}`;
 }
+/* NIFTY Options and NIFTY Futures boxes beside the intro (25 Dec 2026, his request); doc nifty_pulse from desk/pulse.py. */
+const PULSE_WAIT = { state: null, lean: "none", why: "No data in this snapshot" };
+function pulseCell(label, x, line) {
+  x = x || PULSE_WAIT;
+  return h("div", { class: `pulse-cell lean-${x.lean}` }, h("span", { class: "k" }, label),
+    h("b", null, x.state ? `${{ up: "▲ ", down: "▼ " }[x.lean] || ""}${x.state}` : "–"),
+    h("span", { class: "d" }, x.state ? line(x) : x.why));
+}
+function pulseBoxes(p) {
+  if (!p) return null;
+  const lk = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${(Math.abs(v) / 1e5).toFixed(2)}L`;
+  const opt = (x) => [x.why, h("br"), `Put OI ${lk(x.d_put)}`, h("br"), `Call OI ${lk(x.d_call)}`];
+  const fut = (x) => [`Price ${pct(x.px_pct)}`, h("br"), `OI ${pct(x.oi_pct)}`];
+  const mins = (x) => (x && x.since ? `Last ${Math.round((new Date(p.ts) - new Date(x.since)) / 60000)} min` : "Last 15 min");
+  const box = (name, title, r, line) => h("div", { class: "pulse", title },
+    h("div", { class: "pulse-head" }, h("strong", null, name), h("span", null, when(p.ts))),
+    h("div", { class: "pulse-cells" }, pulseCell(mins(r.m15), r.m15, line), pulseCell("Today so far", r.day, line)));
+  return h("div", { class: "pulses", role: "group", "aria-label": "NIFTY options and futures reading" },
+    box("NIFTY Options", "Change in open interest (lakh contracts) near the ATM. Put writing = support, call writing = resistance.", p.options || {}, opt),
+    box("NIFTY Futures", "Futures price against change in open interest.", p.futures || {}, fut));
+}
 async function viewStocks(app) {
+  const pulseP = doc("nifty_pulse").catch(() => null);
   const d = await doc("stock_screener");
   const tab = state.scrTab || "pa";
   const seg = h("div", { class: "seg", role: "group", "aria-label": "Screener view" },
@@ -589,7 +611,7 @@ async function viewStocks(app) {
     head(`Last scan ${when(d.ts)}, ${d.scanned} F&O stocks`),
     scanBar(d.ts),
     early,
-    h("p", { class: "intro" }, intro),
+    h("div", { class: "intro-row" }, h("p", { class: "intro" }, intro), pulseBoxes(await pulseP)),
     h("section", null, h("div", { class: "section-head" }, h("h2", null, "Top 5"), h("p", null, scoreNote)),
       top.length ? h("div", { class: "ideas" }, topCards()) : h("p", { class: "empty" }, "No setups in this scan.")),
     isPO ? h("section", null, h("div", { class: "section-head" }, h("h2", null, `Waiting for OI (${waiting.length})`),
@@ -1746,6 +1768,20 @@ function viewReadme(app) {
         "A setup is listed (and can reach the Top 5) only if it passes all of these: the stock is not choppy (fewer than 4 crosses of the 50 EMA in the 3 sessions before the signal); it is not against its daily trend (Long above / Short below its 20-day average); the 50 EMA is not flat; no quarterly results within 5 sessions; and it is not against the market (no Shorts while Nifty 50 closed above its 20-day average the day before, no Longs while below). Setups that fail are shown at the bottom of the tab with the reason.",
         "Choppy market: when Nifty's 10-day efficiency ratio (net move ÷ the sum of daily moves) is below 0.30, the card says so. Shown only; it does not remove ideas.",
         "Why: the Stock Track Records review of 30 Nov 2026 (project doc fno-desk-stock-record-review-2026-11-30). The old v1 lists and the original 50 EMA cross rules were removed on 7 Dec 2026.",
+      ])),
+
+    sec("F&O stock screener: the NIFTY boxes", "Since 25 Dec 2026, from the 15-minute index snapshot. Market context only: they do not change any stock setup or score",
+      tbl(["State", "NIFTY Futures", "NIFTY Options (writers' view)"], [
+        ["▲ Long build-up", "Price up, OI up", "Put writing leads"],
+        ["▼ Short build-up", "Price down, OI up", "Call writing leads"],
+        ["▲ Short covering", "Price up, OI down", "Call writers closing leads"],
+        ["▼ Long unwinding", "Price down, OI down", "Put writers closing leads"],
+        ["Indecisive", "15 min: price or OI moved less than 0.05%. Today: price moved less than 0.10%", "Put minus call OI change below 1% (15 min) or 5% (today) of the OI at those strikes"],
+      ]),
+      list([
+        "Last 15 min compares this snapshot with the one before (the label shows the real gap if a snapshot was missed). Today so far is measured from yesterday's close.",
+        "Options: ATM ±10 strikes on the nearest expiry after today. Futures, 15 min: current and next month's OI together. Futures, today: the same reading as the F&O Index Screener.",
+        "Checked on 10–24 Dec 2026 (266 readings): the 15-min state changed about 6 times in 10, and it called NIFTY's next 15 to 60 minutes right about half the time, like a coin. Use it to see what is happening now, not as an entry signal.",
       ])),
 
     sec("Stock Track Records", "Top 5 of Price Action and Price+OI, rule set v2 (since 7 Dec 2026)",

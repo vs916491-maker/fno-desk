@@ -1,0 +1,41 @@
+{
+ "ts": "2026-12-24T15:30",
+ "symbol": "NIFTY",
+ "options": {
+  "expiry": "2026-12-29",
+  "day": {
+   "state": "Short build-up",
+   "lean": "down",
+   "why": "Call writing leads",
+   "d_call": 575838.8462,
+   "d_put": 25990.384600000005,
+   "net_pct": -20.31
+  },
+  "m15": {
+   "state": "Short covering",
+   "lean": "up",
+   "why": "Call writers closing",
+   "d_call": -103839.23079999999,
+   "d_put": -30548.692299999995,
+   "net_pct": 2.58,
+   "since": "2026-12-24T15:15"
+  }
+ },
+ "futures": {
+  "day": {
+   "state": "Short build-up",
+   "lean": "down",
+   "why": "",
+   "px_pct": -0.89,
+   "oi_pct": 15.63
+  },
+  "m15": {
+   "state": "Indecisive",
+   "lean": "none",
+   "why": "",
+   "px_pct": -0.04,
+   "oi_pct": 0.6,
+   "since": "2026-12-24T15:15"
+  }
+ }
+}
