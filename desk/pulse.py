@@ -1,11 +1,11 @@
 """NIFTY Options and NIFTY Futures boxes on the F&O stock screener (25 Dec 2026, his request).
 
-Each box has two readings: the last 15 minutes (this snapshot vs the one before) and today so far
-(since yesterday's close). Five states: Long build-up, Short build-up, Short covering, Long unwinding,
-Indecisive. Display only: nothing here changes the stock rules, scores or records.
+Each box has one reading: today so far, since yesterday's close. (The last-15-minutes reading was removed on
+28 Dec 2026: he found it confusing, and it called NIFTY's next move about 50% right.) Five states: Long build-up,
+Short build-up, Short covering, Long unwinding, Indecisive. Display only: nothing here changes the stock rules,
+scores or records.
 
-Futures: price x OI. The 15-min reading uses the two nearest contracts' OI; today's reading is
-engine.futures_day(), so it always agrees with the F&O Index Screener.
+Futures: price x OI from engine.futures_day(), so it always agrees with the F&O Index Screener.
 Options (writers' view, his choice): change in OI at the strikes within PULSE_STRIKES of the ATM, on the
 nearest expiry after today. net = (put change - call change) / OI at those strikes.
 """
@@ -56,12 +56,6 @@ def _option(d_call: float, d_put: float, base: float, min_net: float, **kw) -> d
     return _out(st, OPTION_WHY[st], d_call=d_call, d_put=d_put, net_pct=round(net, 2), **kw)
 
 
-def earlier_ts(ts_list, now: pd.Timestamp):
-    """The snapshot before this one today (at least PULSE_MIN_GAP minutes old, so a manual run does not count)."""
-    past = [t for t in ts_list if t.date() == now.date() and (now - t).total_seconds() >= config.PULSE_MIN_GAP * 60]
-    return max(past) if past else None
-
-
 def options(snaps: pd.DataFrame) -> dict:
     """snaps: today's chain_snap rows of one expiry."""
     if snaps is None or snaps.empty:
@@ -74,14 +68,6 @@ def options(snaps: pd.DataFrame) -> dict:
     out = {"expiry": str(pd.Timestamp(last.expiry.iloc[0]).date())}
     dc, dp = float(near.ce_coi.sum()), float(near.pe_coi.sum())
     out["day"] = _option(dc, dp, base, config.PULSE_OPT_DAY_NET) if (dc or dp) else _waiting("No OI change published yet")
-    prev = earlier_ts(s.ts.unique(), now)
-    if prev is None:
-        out["m15"] = _waiting("Needs two snapshots today")
-        return out
-    m = near.merge(s[s.ts == prev][["strike", "ce_oi", "pe_oi"]], on="strike", suffixes=("", "_0"))
-    b0 = float(m.ce_oi_0.sum() + m.pe_oi_0.sum())
-    out["m15"] = _option(float((m.ce_oi - m.ce_oi_0).sum()), float((m.pe_oi - m.pe_oi_0).sum()), b0,
-                         config.PULSE_OPT_15_NET, since=prev.strftime("%Y-%m-%dT%H:%M"))
     return out
 
 
@@ -103,24 +89,6 @@ def futures(futs: pd.DataFrame, today: date, day: dict | None) -> dict:
                           oi_pct=round(day["coi_total"] / before * 100, 2) if before > 0 else None)
     else:
         out["day"] = _waiting("No futures quote")
-    now = f.ts.max()
-    prev = earlier_ts(f.ts.unique(), now)
-    if prev is None:
-        out["m15"] = _waiting("Needs two snapshots today")
-        return out
-    b = engine._two_nearest(f[f.ts == now], today)
-    m = b.merge(f[f.ts == prev][["expiry", "oi", "ltp"]], on="expiry", suffixes=("", "_0")).sort_values("expiry")
-    priced = m[(m.ltp.fillna(0) > 0) & (m.ltp_0.fillna(0) > 0)]     # NSE sends price 0 at 09:15 on some days
-    oi0 = float(m.oi_0.sum())
-    if priced.empty or not oi0:
-        out["m15"] = _waiting(f"No futures price at {prev:%H:%M}")
-        return out
-    px = float(priced.ltp.iloc[0] / priced.ltp_0.iloc[0] - 1) * 100
-    oi = float(m.oi.sum() - oi0) / oi0 * 100
-    flat = abs(px) < config.PULSE_FUT_15_PX or abs(oi) < config.PULSE_FUT_15_OI
-    st = INDECISIVE if flat else (("Long build-up" if px > 0 else "Short build-up") if oi > 0
-                                  else ("Short covering" if px > 0 else "Long unwinding"))
-    out["m15"] = _out(st, "", px_pct=round(px, 2), oi_pct=round(oi, 2), since=prev.strftime("%Y-%m-%dT%H:%M"))
     return out
 
 

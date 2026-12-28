@@ -506,10 +506,9 @@ function pulseBoxes(p) {
   const lk = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${(Math.abs(v) / 1e5).toFixed(2)}L`;
   const opt = (x) => [x.why, h("br"), `Put OI ${lk(x.d_put)}`, h("br"), `Call OI ${lk(x.d_call)}`];
   const fut = (x) => [`Price ${pct(x.px_pct)}`, h("br"), `OI ${pct(x.oi_pct)}`];
-  const mins = (x) => (x && x.since ? `Last ${Math.round((new Date(p.ts) - new Date(x.since)) / 60000)} min` : "Last 15 min");
   const box = (name, title, r, line) => h("div", { class: "pulse", title },
     h("div", { class: "pulse-head" }, h("strong", null, name), h("span", null, when(p.ts))),
-    h("div", { class: "pulse-cells" }, pulseCell(mins(r.m15), r.m15, line), pulseCell("Today so far", r.day, line)));
+    h("div", { class: "pulse-cells" }, pulseCell("Today so far", r.day, line)));
   return h("div", { class: "pulses", role: "group", "aria-label": "NIFTY options and futures reading" },
     box("NIFTY Options", "Change in open interest (lakh contracts) near the ATM. Put writing = support, call writing = resistance.", p.options || {}, opt),
     box("NIFTY Futures", "Futures price against change in open interest.", p.futures || {}, fut));
@@ -1776,12 +1775,12 @@ function viewReadme(app) {
         ["▼ Short build-up", "Price down, OI up", "Call writing leads"],
         ["▲ Short covering", "Price up, OI down", "Call writers closing leads"],
         ["▼ Long unwinding", "Price down, OI down", "Put writers closing leads"],
-        ["Indecisive", "15 min: price or OI moved less than 0.05%. Today: price moved less than 0.10%", "Put minus call OI change below 1% (15 min) or 5% (today) of the OI at those strikes"],
+        ["Indecisive", "Price moved less than 0.10%", "Put minus call OI change below 5% of the OI at those strikes"],
       ]),
       list([
-        "Last 15 min compares this snapshot with the one before (the label shows the real gap if a snapshot was missed). Today so far is measured from yesterday's close.",
-        "Options: ATM ±10 strikes on the nearest expiry after today. Futures, 15 min: current and next month's OI together. Futures, today: the same reading as the F&O Index Screener.",
-        "Checked on 10–24 Dec 2026 (266 readings): the 15-min state changed about 6 times in 10, and it called NIFTY's next 15 to 60 minutes right about half the time, like a coin. Use it to see what is happening now, not as an entry signal.",
+        "Today so far: the change since yesterday's close, updated every 15 minutes. The last-15-minutes reading was removed on 28 Dec 2026: it flipped too often and told nothing about the next move.",
+        "Options: ATM ±10 strikes on the nearest expiry after today. Futures: the same reading as the F&O Index Screener.",
+        "Not tested as a predictor. Use it as background, not as an entry signal.",
       ])),
 
     sec("Stock Track Records", "Top 5 of Price Action and Price+OI, rule set v2 (since 7 Dec 2026)",
