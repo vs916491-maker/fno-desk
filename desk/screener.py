@@ -14,7 +14,7 @@ Long (Short is the mirror image)
 
 Top 5 (win rate removed): candle clarity 60% + OI change size 40%, plus a
 +10 boost when the stock's sector is Leading/Improving (Longs) or
-Lagging/Weakening (Shorts) on the Sector Strength site.
+Lagging/Weakening (Shorts) in the sector data (Trend Overview, Fundamentals Desk).
 
 Each idea also gets the signal hour's futures OI, warnings (results, F&O ban,
 stop distance, daily trend, regime, volume, chop) and a proposed score; ideas and
@@ -35,7 +35,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pandas as pd
-import requests
 
 from . import config, journal, setups, signals, store
 from .snapshot import now_ist
@@ -110,9 +109,9 @@ def follow(df: pd.DataFrame, e: pd.Series, sig: dict, lv: dict) -> tuple[str, st
 def sector_view(db=None, extras: dict | None = None) -> dict[str, dict]:
     """symbol -> {"long": sector name or None, "short": sector name or None}.
 
-    The Sector Strength website now keeps its data in the same private
-    database (docs ss_sectors / ss_stocks); the old public files are the
-    fallback."""
+    From the private database (docs ss_sectors / ss_stocks / ss_regime), written every
+    evening by the Nifty-sector-strength repo; shown on the Fundamentals Desk's Trend
+    Overview tab. Nothing is read from a website."""
     sec = stk = None
     if db is not None and hasattr(db, "select"):
         try:
@@ -122,21 +121,10 @@ def sector_view(db=None, extras: dict | None = None) -> dict[str, dict]:
         except Exception:  # noqa: BLE001
             sec = stk = None
     if not sec or not stk:
-        try:
-            sec = requests.get(f"{config.SECTOR_SITE}/sectors.json", timeout=20).json()
-            stk = requests.get(f"{config.SECTOR_SITE}/stocks.json", timeout=30).json()
-        except Exception:  # noqa: BLE001
-            return {}
+        return {}
     if extras is not None:
         extras["results"] = stk.get("results") or {}
-        reg = None
-        if db is not None and hasattr(db, "select"):
-            reg = signals.get_doc(db, "ss_regime")
-        if not reg:
-            try:
-                reg = requests.get(f"{config.SECTOR_SITE}/regime.json", timeout=20).json()
-            except Exception:  # noqa: BLE001
-                reg = None
+        reg = signals.get_doc(db, "ss_regime")
         extras["regime"] = (reg or {}).get("light")
     rows = sec["benchmarks"]["NIFTY500"]["rows"]
     names = sec.get("names", {})

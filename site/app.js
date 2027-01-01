@@ -552,7 +552,7 @@ async function viewStocks(app) {
     x.rej_detail ? h("div", { class: "meta" }, `Rejection: wick ${x.rej_detail.wick_vs_adr ?? "–"}× the daily range, flushed ${x.rej_detail.depth_vs_adr ?? "–"}× the daily range past the EMA; ${x.rej_detail.earlier_touches} earlier EMA touch${x.rej_detail.earlier_touches === 1 ? "" : "es"} in ~3 sessions; stop ${x.rej_detail.stop_vs_adr}× the daily range.`) : null,
     x.shk_detail ? h("div", { class: "meta" }, `Shakeout: dipped ${x.shk_detail.dip_vs_adr}× the daily range below the base (${x.shk_detail.base_lo}–${x.shk_detail.base_hi}, ${x.shk_detail.base_candles} candles) and closed back inside; wick ${x.shk_detail.wick_vs_adr}× the daily range.`) : null,
     h("div", { class: "parts" }, Object.keys(W).map((k) => part((x.kind === "rejection" && REJ_LABEL[k]) || (x.kind === "shakeout" && SHK_LABEL[k]) || PART_LABEL[k], (x.scoring[k] || 0) / W[k] * 100, `${Math.round(x.scoring[k] || 0)}/${W[k]}`))),
-    x.sector ? h("div", { class: "meta" }, `${x.sector} sector is ${x.sector_quadrant || "leading"} on the Sector Strength RRG`) : null,
+    x.sector ? h("div", { class: "meta" }, `${x.sector} sector is ${x.sector_quadrant || "leading"} on `, h("a", { href: "https://vs916491-maker.github.io/NSE-fundamentals-desk/#trend", target: "_blank", rel: "noopener" }, "Trend Overview")) : null,
     warnList(x.warnings),
     x.v2 && x.v2.market_chop ? h("div", { class: "meta", title: "Nifty's 10-day efficiency ratio is below 0.30: a choppy market. Shown only; it does not remove the idea" },
       h("b", null, "Market choppy: "), `Nifty efficiency ${isNum(x.v2.er) ? x.v2.er.toFixed(2) : "–"} (below 0.30)`) : null,
@@ -1745,15 +1745,15 @@ function viewReadme(app) {
         ["Signal-hour OI", "–", "15", "1.5× usual → 5, 4×+ usual → 15."],
         ["Day OI", "–", "10", "The day's build-up in the trade's direction: 0% → 0, 8%+ → 10."],
         ["Rejection setups", "same slots", "same slots", "No base, so the slots measure the rejection instead: candle strength → wick strength (half wick size vs the daily range: 0.3× = 0, 1×+ = full; half close position); base tightness → first touch (no earlier EMA touch in ~3 sessions = full, 3+ = 0); base length → stop room (stop 0.25× the daily range = 0, 0.6×+ = full); near 50 EMA → trend strength (EMA slope 0.5% = 0, 2%+ = full over 20 candles); breakout margin → shakeout depth (how far the wick went past the EMA: 0 = 0, 0.5× the daily range+ = full)."],
-        ["Sector", "10", "10", "Long: sector Leading or Improving on the Sector Strength RRG. Short: Lagging or Weakening."],
+        ["Sector", "10", "10", "Long: sector Leading or Improving on the Fundamentals Desk's Trend Overview (relative rotation). Short: Lagging or Weakening."],
       ]),
       h("h3", { class: "readme-h" }, "7. Warnings (never remove an idea)"),
       tbl(["Warning", "When"], [
         ["F&O ban", "The stock is in NSE's F&O ban list today (no new positions allowed)."],
-        ["Results", "Quarterly results within 5 sessions (dates from Sector Strength)."],
+        ["Results", "Quarterly results within 5 sessions (dates from the sector data's evening update)."],
         ["Stop distance", "Stop closer than 0.4% from the entry (noise can hit it)."],
         ["Daily trend", "Long below / Short above the 20-day simple average of daily closes."],
-        ["Market regime", "Long while Sector Strength's regime light is Red, or Short while it is Green."],
+        ["Market regime", "Long while the regime light on Trend Overview (Fundamentals Desk) is Red, or Short while it is Green."],
         ["Breakout volume", "Breakout candle's volume below the usual for that hour."],
         ["Candle size", "Range below 0.6× (small) or above 2.5× (very big) the usual for that hour."],
         ["Chop", "4 or more 50 EMA crosses in the 3 sessions before the signal: not listed (rules v2)."],
@@ -1906,7 +1906,7 @@ function viewReadme(app) {
       list([
         "Stock screener: about 4 minutes after each hourly candle closes (10:19 … 15:19, and 15:34), plus the Run scanner button.",
         "Index analysis, option chain, Greeks reading and My Index Trades: every 15 minutes, 9:15–15:30.",
-        "Sector boost, regime light and results dates come from the Sector Strength site's evening update.",
+        "Sector boost, regime light and results dates come from the sector data's evening update, the same numbers as Trend Overview on the Fundamentals Desk.",
         "AI view: hourly after the ~:30 index snapshot, 9:30 am – 2:30 pm; its plans are checked at every 15-minute snapshot, its calls scored at 3:15 pm; Friday review about 4:15 pm.",
       ])));
 }

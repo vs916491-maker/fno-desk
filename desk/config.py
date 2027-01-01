@@ -256,7 +256,6 @@ OI_CHANGE_CAP = 15.0              # Top 5: OI change counted up to 15%
 # plus a boost when the stock's sector is leading in the trade's direction.
 TOP5_WEIGHTS = {"clarity": 0.60, "oi_change": 0.40}
 SECTOR_BOOST = 10.0
-SECTOR_SITE = "https://vs916491-maker.github.io/Nifty-sector-strength/data"
 
 COST_PCT = 0.10                   # round-trip costs for % P&L on stock trades
 
