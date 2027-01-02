@@ -794,7 +794,7 @@ async function viewMacro(app) {
       fold("Themes pull both ways", d.mixed || [], table(d.mixed || [], [stock, ["Themes", (x) => x.themes.map((t) => h("span", { class: "flag" }, `${t.label}: ${t.sign > 0 ? "Long" : "Short"}`)), 1]])),
       !(d.done || []).some(ok) && !(d.moved || []).some(ok) && !(d.mixed || []).length ? h("p", { class: "empty" }, "None.") : null),
     sug.length ? h("section", null, h("div", { class: "section-head" }, h("h2", null, "AI suggestions for the stock map"), h("p", null, "Not used until you approve them in chat with Claude")),
-      table(sug, [["Stock", (x) => x.symbol, 1], side, ["Theme", (x) => x.label, 1], ["Reason", (x) => h("span", { class: "mv-why" }, x.why), 1]])) : null,
+      table(sug, [stock, side, ["Theme", (x) => x.label, 1], ["Reason", (x) => h("span", { class: "mv-why" }, x.why), 1]])) : null,
     h("section", null, h("div", { class: "section-head" }, h("h2", null, "Macro View record"), h("p", null, "Every Ready stock, kept apart from Stock Track Records")),
       h("div", { class: "stats" }, stat("Logged", log.length, `${log.filter((r) => !r.done).length} still running`), grp("Long"), grp("Short")),
       log.length ? table(log.slice(0, 60), [["Stock", (r) => [r.symbol, chartLink(r.symbol, "stock", "D")], 1], side, ["Trigger", (r) => dayLabel(r.day)], ["Theme", (r) => r.themes.map((t) => t.label).join(", "), 1],
