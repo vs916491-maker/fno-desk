@@ -40,7 +40,7 @@ MAP = {
               (S, 2, "ASIANPAINT PIDILITIND", "Raw materials are crude-based"),
               (S, 2, "MRF APOLLOTYRE", "Synthetic rubber and carbon black are crude-based")],
     "usdinr": [(L, 2, "TCS INFY HCLTECH WIPRO TECHM LTM PERSISTENT COFORGE MPHASIS KPITTECH", "Earns dollars, pays rupee salaries"),
-               (L, 2, "SUNPHARMA DRREDDY CIPLA LUPIN AUROPHARMA ZYDUSLIFE GLENMARK", "Large dollar sales"),
+               (L, 2, "SUNPHARMA DRREDDY CIPLA LUPIN AUROPHARMA ZYDUSLIFE GLENMARK DIVISLAB", "Large dollar sales"),
                (S, 3, "INDIGO", "Dollar leases and fuel, rupee fares"),
                (S, 2, "BPCL HINDPETRO IOC", "Buys crude in dollars"),
                (S, 1, "DIXON VOLTAS BLUESTARCO", "Imported components")],
@@ -54,7 +54,7 @@ MAP = {
     "credit": [(S, 3, "BANDHANBNK RBLBANK", "High microfinance / unsecured share"),
                (S, 2, "IDFCFIRSTB AUBANK INDUSINDBK LTF SBICARD", "Meaningful unsecured or small-ticket loans"),
                (S, 1, "BAJFINANCE CHOLAFIN", "Consumer and small-business loans")],
-    "enso": _RURAL + [(L, 2, "VOLTAS BLUESTARCO", "A hotter summer lifts AC sales"),
+    "enso": _RURAL + [(L, 2, "VOLTAS BLUESTARCO AMBER", "A hotter summer lifts AC sales"),
                       (L, 1, "NTPC TATAPOWER", "Higher power demand in heat")],
     "rain": _RURAL,
     "foodoil": [(S, 3, "GODREJCP", "Palm-based soap raw material"), (S, 2, "HINDUNILVR BRITANNIA", "Edible oil is a key input"),
@@ -71,7 +71,7 @@ MAP = {
     "gold": [(L, 3, "MUTHOOTFIN MANAPPURAM", "Gold loans: higher collateral value and loan size"),
              (S, 1, "TITAN KALYANKJIL", "High prices cut jewellery volumes")],
     "silver": [(L, 3, "HINDZINC", "Large silver producer"), (L, 1, "VEDL", "Owns most of Hindustan Zinc")],
-    "war": [(L, 2, "HAL BEL BDL MAZDOCK SOLARINDS", "Defence orders and sentiment"), (S, 1, "INDIGO", "Airspace closures and fuel")],
+    "war": [(L, 2, "HAL BEL BDL MAZDOCK COCHINSHIP SOLARINDS", "Defence orders and sentiment"), (S, 1, "INDIGO", "Airspace closures and fuel")],
     "tariff": [],
 }
 
