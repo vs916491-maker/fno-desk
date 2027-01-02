@@ -29,7 +29,8 @@ def daily(symbol: str, rng: str = "2y") -> pd.DataFrame:
         return df
     df = df.copy()
     df.index = df.index.normalize()
-    return df[~df.index.duplicated(keep="last")].dropna()
+    df = df[~df.index.duplicated(keep="last")].dropna()
+    return df.round(2) if symbol.endswith(".NS") else df
 
 
 def _basket(frames: list[pd.DataFrame]) -> pd.Series:

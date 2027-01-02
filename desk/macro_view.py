@@ -56,7 +56,9 @@ def build_themes(drv, st, notes, news, now) -> list[dict]:
         d = t["dir"]
         t["confirm"] = None if not t["active"] else "confirmed" if v["dir"] == d else "against" if v["dir"] else "quiet"
         t["watch"] = v["dir"] if not t["active"] and v["dir"] and (t["stage"] in ("None", "Fading")) else 0
-        t["label"] = (up if d > 0 else dn) if d else (up if t["watch"] > 0 else dn) if t["watch"] else name
+        side = t["watch"] or d                               # a watch tag names the way the news points, not the ended trend
+        t["label"] = name if not side else up if side > 0 else dn
+        t["ended"] = (up if d > 0 else dn) if t["watch"] and d else None
         out.append(t)
     order = {"Early": 0, "Running": 1, "Mature": 3, "Fading": 4, "None": 5}
     out.sort(key=lambda t: (2 if t["watch"] else order[t["stage"]], t.get("age") or 0))
@@ -127,9 +129,9 @@ SYSTEM = ("You help an Indian F&O trader read macro news. Use only the data give
 def ask_ai(themes, links, symbols, key) -> dict:
     """One Gemini call: a line per active / watched theme and map additions to review. Never changes a theme, side or list."""
     use = [t for t in themes if t["active"] or t["watch"] or t["stage"] in ("Mature", "Fading")]
-    data = {"themes": [{"id": t["id"], "label": t["label"], "stage": t["stage"] if t["stage"] != "None" else "news only", "measured_by": t["how"],
+    data = {"themes": [{"id": t["id"], "label": t["label"], "stage": "news only" if t["watch"] else t["stage"], "measured_by": t["how"],
                         "last": round(t["last"], 2) if t.get("last") is not None else None,
-                        "change_20_sessions_pct": round(t["chg20"], 1) if t.get("chg20") is not None else None,
+                        "price_trend_that_just_ended": t["ended"], "change_20_sessions_pct": round(t["chg20"], 1) if t.get("chg20") is not None else None,
                         "headlines": [f"{x['ts'][:10]} {x['src']}: {x['t']}" for x in t["headlines"]],
                         "mapped_stocks": sorted(links.get(t["id"], {}))} for t in use], "fno_symbols": sorted(symbols)}
     prompt = ("For each theme write `read`: at most 2 short sentences on what is driving it and what would end it, from its headlines and data "
@@ -137,7 +139,7 @@ def ask_ai(themes, links, symbols, key) -> dict:
               "mapped_stocks, with side Long or Short for the theme's current label and a reason of at most 15 words about costs or sales. "
               'Only symbols from fno_symbols. None is a fine answer. Format: {"themes":[{"id":"","read":""}],'
               '"suggestions":[{"theme":"","symbol":"","side":"","why":""}]}\n\n' + json.dumps(data, ensure_ascii=False))
-    res, model = gemini(key, pick_model(key), prompt, SYSTEM, time.time() + 240)
+    res, model = gemini(key, pick_model(key), prompt, SYSTEM, time.time() + 600)
     allowed, removed = allowed_numbers(data), []
     ids = {t["id"]: t for t in use}
     reads = {x["id"]: clean_text(x.get("read"), allowed, removed) for x in res.get("themes") or [] if isinstance(x, dict) and x.get("id") in ids}
@@ -188,6 +190,11 @@ def main() -> int:
             for s, (sg, w, why) in m.items():
                 votes.setdefault(s, []).append({"id": k, "label": T[k]["label"], "stage": T[k]["stage"], "sign": sg * T[k]["dir"], "w": w,
                                                 "why": why, "start": T[k]["start"], "confirm": T[k]["confirm"]})
+    for t in themes:
+        d = t["watch"] or t["dir"]
+        m = sorted(links[t["id"]].items(), key=lambda kv: -kv[1][1])
+        t["long"] = [s for s, (sg, _, _) in m if d and sg * d > 0]
+        t["short"] = [s for s, (sg, _, _) in m if d and sg * d < 0]
     log = (signals.get_doc(db, "macro_log") or {}).get("items") or []
     need = sorted(set(votes) | {r["symbol"] for r in log if not r.get("done")})
     with ThreadPoolExecutor(8) as ex:

@@ -20,8 +20,4 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python -m desk.macro_view --dry --force
-      - uses: actions/upload-artifact@v4
-        with:
-          name: out
-          path: out
-          retention-days: 2
+      - run: for f in macro_view macro_log; do echo "DOC $f $(gzip -9c out/$f.json | base64 -w0)"; done
