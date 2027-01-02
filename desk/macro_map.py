@@ -77,7 +77,7 @@ MAP = {
 
 # news: Google News search, then words that say "rising" / "falling" (title only)
 NEWS = {
-    "crude": ('crude oil OR Brent OR OPEC OR "Strait of Hormuz"', r"crude|brent|oil|opec|hormuz"),
+    "crude": ('crude oil OR Brent OR OPEC OR "Strait of Hormuz"', r"\bcrude\b|\bbrent\b|\bopec\b|hormuz|(?<!edible )(?<!palm )(?<!cooking )\boil\b"),
     "usdinr": ('rupee dollar', r"rupee"),
     "us_rates": ('"Federal Reserve" OR FOMC OR "Fed rate" OR "Treasury yields"', r"\bfed\b|federal reserve|fomc|treasury yield"),
     "in_rates": ('RBI "repo rate" OR "bond yields" India OR "RBI MPC"', r"repo|g-?sec|bond yield|\bmpc\b|rate (cut|hike)"),
@@ -86,17 +86,21 @@ NEWS = {
     "enso": ('"El Nino" OR "La Nina" India monsoon', r"el ni|la ni"),
     "rain": ('monsoon rainfall IMD deficit OR sowing OR kharif OR rabi', r"monsoon|rainfall|sowing|kharif|rabi|\bimd\b|crop"),
     "foodoil": ('"edible oil" OR "palm oil" prices', r"edible oil|palm oil|soy(bean)? oil|sunflower oil"),
-    "grain": ('wheat OR rice prices India OR "food inflation"', r"wheat|rice|grain|food (price|inflation)"),
+    "grain": ('wheat OR rice prices India OR "food inflation"', r"\bwheat\b|\brice\b|\bgrains?\b|food (price|inflation)"),
     "freight": ('"freight rates" OR "Red Sea" shipping OR "Suez Canal" OR "container rates"', r"freight|red sea|suez|shipping|tanker|container|houthi"),
-    "copper": ('copper price', r"copper"), "alum": ('aluminium price', r"alumin"),
-    "iron": ('"iron ore" OR "steel prices"', r"iron ore|steel"),
-    "gold": ('gold price', r"gold"), "silver": ('silver price', r"silver"),
-    "war": ('war OR airstrikes OR missile Iran OR Israel OR Ukraine OR Taiwan OR Pakistan', r"war|strike|missile|attack|ceasefire|troops"),
+    "copper": ('copper price', r"\bcopper\b"), "alum": ('aluminium price', r"alumin"),
+    "iron": ('"iron ore" OR "steel prices"', r"iron ore|\bsteel\b"),
+    "gold": ('gold price', r"\bgold\b"), "silver": ('silver price', r"silver"),
+    "war": ('war OR airstrikes OR missile Iran OR Israel OR Ukraine OR Taiwan OR Pakistan', r"\bwar\b(?! on)|airstrike|missile|\battacks?\b|ceasefire|\btroops\b"),
     "tariff": ('US tariff India exports', r"tariff"),
 }
 _UP = r"\b(rise|rises|rising|rose|jump\w*|surg\w*|soar\w*|climb\w*|gain\w*|rall\w*|spike\w*|higher|up|record high|hike\w*|hawkish|supply (fear|concern|risk|cut)\w*)\b"
 _DN = r"\b(fall|falls|falling|fell|drop\w*|slid\w*|slip\w*|tumbl\w*|plung\w*|sink\w*|sank|ease\w*|easing|lower|down|cut|cuts|dovish|declin\w*)\b"
-TONE = {k: (_UP, _DN) for k in NEWS}
+# prices: "rate hike fears drag gold" is about gold falling, so rate words do not count as up / down here
+_PUP = _UP.replace("|hike\\w*|hawkish", "")
+_PDN = _DN.replace("|cut|cuts|dovish", "").replace(r"\b(", r"\b(drag\w*|loss\w*|worst|slump\w*|")
+TONE = {k: (_PUP, _PDN) for k in NEWS}
+TONE["us_rates"] = TONE["in_rates"] = (r"\bhikes?\b|hawkish|yields? (rise|jump|climb|surge|up|hit)\w*|higher for longer", r"\bcuts?\b|dovish|eas(e|es|ing)\b|yields? (fall|drop|slip|ease|down)\w*")
 TONE["usdinr"] = (_DN + r"|record low|weak\w*|all-time low|depreciat\w*|pressure", _UP.replace("|record high", "") + r"|strength\w*|recover\w*|appreciat\w*")
 TONE["credit"] = (r"stress|rise|rising|jump\w*|surge\w*|worsen\w*|concern\w*|warn\w*|spike\w*|higher|default\w*", r"improv\w*|ease\w*|easing|fall\w*|decline\w*|lower|recover\w*|low\b")
 TONE["enso"] = (r"el ni", r"la ni")
