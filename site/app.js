@@ -1,5 +1,5 @@
 /* F&O Desk - static site on GitHub Pages, data in Supabase.
-   Tabs (hash routes): #/stocks  #/index (F&O Index Screener; #/swing redirects here)  #/chain  #/watch  #/trades (stock)  #/itrades (index)  #/record (stock)  #/readme
+   Tabs (hash routes): #/stocks  #/macro (Macro View)  #/index (F&O Index Screener; #/swing redirects here)  #/chain  #/watch  #/trades (stock)  #/itrades (index)  #/record (stock)  #/readme
    Without Supabase settings in config.js it runs in preview mode on ./sample. */
 "use strict";
 
@@ -689,6 +689,123 @@ function part(label, v, txt) {
 }
 function pageHead(title, sub) {
   return h("div", { class: "page-head" }, h("h1", null, title), sub ? h("p", null, sub) : null);
+}
+
+// ------------------------------------------------------------------ Macro View (2 Jan 2027, his request)
+/* Stocks hit by an early macro trend. Docs macro_view + macro_log, written by desk/macro_view.py. Test only. */
+const MV_STAGE = { Early: "Early", Running: "Running", Mature: "Late", Fading: "Fading", None: "No trend" };
+const MV_NEWS = { confirmed: "News agrees", against: "News points the other way", quiet: "Little news yet" };
+/* Backtest of 2 Jan 2027 (research/macro_backtest.py): average result per trade after costs, in %. */
+const MV_TEST = [["Long, macro agrees", 1086, 43, 0.70], ["Long, no macro theme", 1759, 38, 0.07], ["Long, macro against", 694, 40, 0.24],
+  ["Short, macro agrees", 557, 31, -1.21], ["Short, no macro theme", 920, 35, -0.69], ["Short, macro against", 415, 29, -1.18]];
+function mvSpark(vals, dir) {
+  if (!vals || vals.length < 10) return null;
+  const lo = Math.min(...vals), hi = Math.max(...vals), W = 220, H = 34;
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1) * W).toFixed(1)},${(H - 2 - (hi > lo ? (v - lo) / (hi - lo) : 0.5) * (H - 4)).toFixed(1)}`).join(" ");
+  return s("svg", { viewBox: `0 0 ${W} ${H}`, class: "mv-spark", preserveAspectRatio: "none", role: "img", "aria-label": `Last ${vals.length} readings` },
+    s("polyline", { points: pts, fill: "none", stroke: "var(--s1)", "stroke-width": 1.6, "vector-effect": "non-scaling-stroke" }));
+}
+function mvStage(t) {
+  const k = t.watch ? "watch" : t.active ? "on" : "off";
+  return h("span", { class: `mv-stage ${k}` }, t.watch ? "Watch: news only" : MV_STAGE[t.stage] || t.stage);
+}
+function mvTheme(t, ai) {
+  const since = t.start && !t.watch ? `Since ${dayLabel(t.start)} (${t.age} ${t.weeks ? "weeks" : "sessions"})` : null;
+  const val = isNum(t.last) && t.unit ? (t.unit === "%" || t.unit === "°C" ? `${fmt(t.last, t.dec)}${t.unit}` : `${t.unit}${fmt(t.last, t.dec)}`) : null;
+  const read = ai && ai.reads && ai.reads[t.id];
+  const names = (l, a) => a && a.length ? h("div", { class: "mv-names" }, h("b", { class: l === "Long" ? "pos" : "neg" }, l), ` ${a.join(", ")}`) : null;
+  return h("div", { class: "idea" },
+    h("h3", null, t.label, mvStage(t)),
+    h("div", { class: "meta" }, [val, isNum(t.chg20) ? `${pct(t.chg20, 1)} in 20 sessions` : null, since].filter(Boolean).join(" · ") || t.note || ""),
+    t.ended ? h("div", { class: "meta" }, `Prices: "${t.ended}" has just ended. No new trend in the data yet.`) : null,
+    mvSpark(t.spark, t.dir),
+    t.confirm ? h("div", { class: `mv-news ${t.confirm}` }, MV_NEWS[t.confirm], h("span", { class: "muted" }, ` · ${t.news.n} headlines in 5 days`)) : null,
+    read ? h("p", { class: "mv-read" }, h("span", { class: "flag" }, "AI"), " ", read) : null,
+    names("Long", t.long), names("Short", t.short),
+    t.headlines && t.headlines.length ? h("details", { class: "run" }, h("summary", null, `Headlines (${t.headlines.length})`),
+      h("ul", { class: "mv-heads" }, t.headlines.map((x) => h("li", null, h("a", { href: /^https?:/.test(x.u) ? x.u : null, target: "_blank", rel: "noopener" }, x.t), h("span", { class: "muted" }, ` ${x.src}, ${dayLabel(x.ts)}`))))) : null,
+    h("div", { class: "meta" }, `Measured by: ${t.how}${t.note && val ? `. ${t.note}` : ""}`));
+}
+async function viewMacro(app) {
+  const [d, logDoc] = await Promise.all([doc("macro_view"), doc("macro_log").catch(() => null)]);
+  const sideSel = state.mvSide || "All";
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "Side" }, ["All", "Long", "Short"].map((k) =>
+    h("button", { type: "button", "aria-pressed": String(sideSel === k), onclick: () => { state.mvSide = k; route(); } }, k)));
+  const head = (sub) => h("div", { class: "page-head" }, h("div", { class: "head-left" }, h("h1", null, "Macro View"), h("span", { class: "flag fno" }, "Test only"), seg), sub ? h("p", null, sub) : null);
+  if (!d) return render(app, head(null), h("p", { class: "empty" }, "No data yet. It updates after the first stock scan of the day and after the close."));
+  const ok = (x) => sideSel === "All" || x.side === sideSel;
+  const ready = (d.ready || []).filter(ok), waiting = (d.waiting || []).filter(ok);
+  const themeTags = (x) => x.themes.map((t) => h("span", { class: "flag", title: t.why }, `${t.label} · ${MV_STAGE[t.stage]}`));
+  const label = (x) => `Macro View: ${x.themes.map((t) => t.label).join(" + ")}, daily ${x.side === "Long" ? "breakout" : "breakdown"} ${dayLabel(x.trigger_day)}`;
+  const took = (x) => tradeDialog({ kind: "stock", symbol: x.symbol, side: x.side, entry: +x.close.toFixed(2), stop: +x.levels.stop.toFixed(2),
+    target: +x.levels.target.toFixed(2), lot_size: x.lot_size, source: "Macro View", notes: label(x) }, () => { location.hash = "#/trades"; });
+  const watch = (x) => watchDialog({ kind: "stock", symbol: x.symbol, side: x.side, entry: x.levels ? x.levels.entry : isNum(x.edge) ? x.edge : null,
+    stop: x.levels ? x.levels.stop : null, target: x.levels ? x.levels.target : null, lot_size: x.lot_size, source: "macro",
+    method: x.levels ? label(x) : `Macro View: waiting, ${x.themes.map((t) => t.label).join(" + ")}` });
+
+  const card = (x) => h("div", { class: "idea top" },
+    h("h3", null, h("span", null, x.symbol, " ", chartLink(x.symbol, "stock", "D")), h("small", null, x.news_ok ? "news agrees" : "news not confirming")),
+    h("div", { class: "btn-row" }, sideTag(x.side), h("span", { class: "meta" }, `${x.side === "Long" ? "Breakout" : "Breakdown"} on ${dayLabel(x.trigger_day)}${x.ago ? `, ${x.ago} session${x.ago > 1 ? "s" : ""} ago` : ""}`),
+      x.lot_size ? h("span", { class: "flag fno" }, `lot ${x.lot_size}`) : null),
+    h("div", null, themeTags(x)),
+    h("div", { class: "meta" }, x.themes.map((t) => t.why).filter((v, i, a) => a.indexOf(v) === i).join(". ") + "."),
+    levelsBox(x.levels),
+    h("div", { class: "meta" }, `Base: ${x.base.n} sessions, ${fmt(x.base.lo)}–${fmt(x.base.hi)}. Stop ${pct(x.levels.risk_pct, 1, false)} from the breakout close${isNum(x.vol_x) ? `; volume ${x.vol_x.toFixed(1)}× usual` : ""}. Last close ${fmt(x.close)}.`),
+    warnList(x.warnings),
+    h("div", { class: "btn-row" }, h("button", { class: "btn primary small", type: "button", onclick: () => took(x) }, "I took this trade"),
+      h("button", { class: "btn small", type: "button", onclick: () => watch(x) }, "Move to watchlist")));
+  const table = (rows, cols) => h("div", { class: "panel" }, h("div", { class: "table-scroll" }, h("table", null,
+    h("thead", null, h("tr", null, cols.map(([c, , l]) => h("th", { class: l ? "l" : null }, c)))),
+    h("tbody", null, rows.map((x) => h("tr", { style: "cursor:default" }, cols.map(([, f, l], i) => h("td", { class: `${l ? "l" : ""}${i ? "" : " name"}` }, f(x)))))))));
+  const stock = ["Stock", (x) => [x.symbol, chartLink(x.symbol, "stock", "D")], 1], side = ["Side", (x) => sideTag(x.side), 1];
+  const waitCols = [stock, side, ["Macro theme", (x) => h("div", { class: "mv-tags" }, themeTags(x)), 1],
+    ["Close", (x) => fmt(x.close)], ["Trigger", (x) => (isNum(x.edge) ? `${x.side === "Long" ? "above" : "below"} ${fmt(x.edge)}` : "no base yet")],
+    ["Away", (x) => (isNum(x.away) ? h("span", { class: x.away <= 3 ? "mv-near" : null }, pct(Math.max(0, x.away), 1, false)) : "–")],
+    ["Base", (x) => (x.base ? `${x.base.n} sessions` : "–")],
+    ["Why", (x) => h("span", { class: "mv-why" }, x.themes[0].why), 1],
+    ["Warnings", (x) => (x.warnings.length ? h("span", { class: "warn-count", title: x.warnings.join("\n") }, x.warnings.length) : "–")],
+    ["", (x) => h("button", { class: "btn small", type: "button", onclick: () => watch(x) }, "Watchlist")]];
+  const near = waiting.filter((x) => isNum(x.away) && x.away <= 5), far = waiting.filter((x) => !(isNum(x.away) && x.away <= 5));
+  const fold = (title, rows, body) => rows.length ? h("details", { class: "run" }, h("summary", null, h("b", null, `${title} (${rows.length})`)), body) : null;
+
+  const th = d.themes || [], live = th.filter((t) => t.active), news = th.filter((t) => t.watch), rest = th.filter((t) => !t.active && !t.watch);
+  const log = ((logDoc && logDoc.items) || []).filter(ok), fin = log.filter((r) => r.done && isNum(r.net_pct));
+  const avg = (a) => (a.length ? a.reduce((x, r) => x + r.net_pct, 0) / a.length : null);
+  const grp = (sd) => { const a = fin.filter((r) => r.side === sd); return stat(sd, pct(avg(a)), `${a.length} finished · win ${a.length ? Math.round(a.filter((r) => r.net_pct > 0).length / a.length * 100) + "%" : "–"}`, sign(avg(a))); };
+  const ev = d.events || {}, sug = (d.ai && d.ai.suggestions) || [];
+  render(app,
+    head(`Updated ${when(d.ts)}`),
+    h("p", { class: "intro" }, "F&O stocks that an early macro trend helps or hurts. Data starts a theme (Early up to 20 sessions, Running up to 60); news confirms it. A stock waits here until its daily chart closes beyond a base of 15–60 sessions, then it is Ready for 3 sessions."),
+    h("div", { class: "banner" }, h("b", null, "Shorts lost money in the 9-year backtest, with or without a macro theme. "), "Longs did better when the macro theme agreed, but not in both halves of the period. Treat this tab as a watchlist. Numbers are at the bottom."),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, `Ready (${ready.length})`), h("p", null, "Fresh daily breakout or breakdown in the theme's direction")),
+      ready.length ? h("div", { class: "ideas" }, ready.map(card)) : h("p", { class: "empty" }, "None now.")),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, `Waiting for technical (${waiting.length})`), h("p", null, "Within 5% of the trigger first")),
+      near.length ? table(near, waitCols) : h("p", { class: "empty" }, "None within 5% of a trigger."),
+      fold("Further away or no base yet", far, table(far, waitCols))),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, `Macro themes (${live.length} active)`),
+      h("p", null, [ev.fed ? `Next Fed decision ${dayLabel(ev.fed)}` : null, ev.rbi ? `next RBI ${dayLabel(ev.rbi)}` : null].filter(Boolean).join(" · "))),
+      live.length ? h("div", { class: "ideas" }, live.map((t) => mvTheme(t, d.ai))) : h("p", { class: "empty" }, "No driver is in an early or running trend."),
+      news.length ? [h("h3", { class: "mv-h" }, "Watch: in the news, not yet in the data"), h("p", { class: "note" }, "No stocks are listed from these until the data starts moving the same way."),
+        h("div", { class: "ideas" }, news.map((t) => mvTheme(t, d.ai)))] : null,
+      fold("Late, fading or quiet", rest, h("div", { class: "ideas" }, rest.map((t) => mvTheme(t, d.ai))))),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, "Left the list"), null),
+      fold("Triggered earlier", (d.done || []).filter(ok), table((d.done || []).filter(ok), [stock, side, ["Theme", (x) => themeTags(x), 1], ["Trigger day", (x) => dayLabel(x.trigger_day)], ["Close", (x) => fmt(x.close)], ["Why", (x) => x.why_not, 1]])),
+      fold("Move already ran", (d.moved || []).filter(ok), table((d.moved || []).filter(ok), [stock, side, ["Theme", (x) => themeTags(x), 1], ["Close", (x) => fmt(x.close)], ["Why", (x) => x.why_not, 1]])),
+      fold("Themes pull both ways", d.mixed || [], table(d.mixed || [], [stock, ["Themes", (x) => x.themes.map((t) => h("span", { class: "flag" }, `${t.label}: ${t.sign > 0 ? "Long" : "Short"}`)), 1]])),
+      !(d.done || []).some(ok) && !(d.moved || []).some(ok) && !(d.mixed || []).length ? h("p", { class: "empty" }, "None.") : null),
+    sug.length ? h("section", null, h("div", { class: "section-head" }, h("h2", null, "AI suggestions for the stock map"), h("p", null, "Not used until you approve them in chat with Claude")),
+      table(sug, [["Stock", (x) => x.symbol, 1], side, ["Theme", (x) => x.label, 1], ["Reason", (x) => h("span", { class: "mv-why" }, x.why), 1]])) : null,
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, "Macro View record"), h("p", null, "Every Ready stock, kept apart from Stock Track Records")),
+      h("div", { class: "stats" }, stat("Logged", log.length, `${log.filter((r) => !r.done).length} still running`), grp("Long"), grp("Short")),
+      log.length ? table(log.slice(0, 60), [["Stock", (r) => [r.symbol, chartLink(r.symbol, "stock", "D")], 1], side, ["Trigger", (r) => dayLabel(r.day)], ["Theme", (r) => r.themes.map((t) => t.label).join(", "), 1],
+        ["Entry", (r) => fmt(r.entry)], ["Stop", (r) => fmt(r.stop)], ["Target", (r) => fmt(r.target)],
+        ["Result", (r) => (r.done ? { stop: "Stop", target: "Target", time: "30 sessions", unclear: "Unclear", void: "Not entered" }[r.result] : isNum(r.entry) ? "running" : "enters next open"), 1],
+        ["Net %", (r) => h("span", { class: sign(r.net_pct) }, pct(r.net_pct))]]) : null),
+    h("section", null, h("div", { class: "section-head" }, h("h2", null, "Backtest"), h("p", null, "Oct 2017 to Dec 2026, same stocks and same daily trigger, after 0.1% costs")),
+      table(MV_TEST, [["Group", (r) => r[0], 1], ["Trades", (r) => r[1]], ["Win rate", (r) => `${r[2]}%`], ["Average per trade", (r) => h("span", { class: sign(r[3]) }, pct(r[3]))]]),
+      h("p", { class: "note" }, "Longs with a theme: +0.64% up to mid-2022 and +0.74% after, but in the first part longs against the theme did better (+0.94%). Uses today's F&O list, which flatters longs. News, rainfall and the AI lines could not be tested.")),
+    (d.not_fno || []).length ? h("p", { class: "note" }, `On the map but not in F&O now: ${d.not_fno.join(", ")}.`) : null,
+    d.problems && d.problems.length ? h("p", { class: "note" }, `Data notes: ${d.problems.slice(0, 4).join("; ")}`) : null);
 }
 
 // ------------------------------------------------------------------ tab 2: index analysis
@@ -1902,6 +2019,18 @@ function viewReadme(app) {
         "Sentences that quote numbers not in the desk's data are dropped. On the free tier Google may use what is sent (market data and your trades) to improve its products.",
       ])),
 
+    sec("Macro View", "Since 2 Jan 2027. Test only; it never changes the stock screener or its records",
+      list([
+        "Theme starts when a driver's 20-day move is at least its usual 20-day move, or a 5-day shock is twice the usual, on that side of its 50-day average. It ends when the driver crosses back over that average or the 20-day move turns. Early = up to 20 sessions, Running = up to 60, then Late.",
+        "El Niño: weekly Niño 3.4 reading of +0.5°C or more (La Niña: −0.5°C); Early up to 13 weeks, Running up to 30. Rainfall: 8% above or below normal, 15 June to 10 October only. War risk: 50% above its one-year middle value.",
+        "News confirms: at least 3 headlines in 5 days pointing the same way, from 2 or more publishers. News without a move in the data gives a Watch tag only and lists no stocks.",
+        "Stocks come from a fixed map with a side and a strength of 1 to 3. When themes disagree, the stronger side must be at least twice the other, otherwise the stock is left out. AI suggestions are never used until approved.",
+        "Ready: a daily close beyond a base of 15 to 60 sessions (range up to 5 ATR), in the candle's outer half, on at least usual volume, within 6 ATR of the 50-day average. Stays Ready for 3 sessions.",
+        "Stop: the other side of the base, at most 2 ATR away; above 8% it is skipped. Target 1:2, shown only. Your trades from this tab close automatically only at the stop.",
+        "Record: entry at the next open; stop, 1:2 target or 30 sessions.",
+        "Updates after the first stock scan (about 10:20), after the close (about 15:50) and once in the evening, weekends included.",
+      ])),
+
     sec("Timing", null,
       list([
         "Stock screener: about 4 minutes after each hourly candle closes (10:19 … 15:19, and 15:34), plus the Run scanner button.",
@@ -1929,7 +2058,8 @@ async function route() {
     who.replaceChildren(h("span", null, "Preview with sample data"));
   }
   try {
-    if (tab === "index") await viewIndex(app);
+    if (tab === "macro") await viewMacro(app);
+    else if (tab === "index") await viewIndex(app);
     else if (tab === "chain") await viewChain(app);
     else if (tab === "trades") await viewTrades(app);
     else if (tab === "itrades") await viewIdxTrades(app);

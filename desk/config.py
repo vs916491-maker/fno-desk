@@ -365,3 +365,29 @@ BB_LATE_BASE_NO = 3               # exactly the 3rd base (4th and later stay "la
 BB_LATE_TIGHT_ADR = 0.8           # tight base: its range at most 0.8x the average daily range (live bases allow 1.5x)
 BB_LATE_VOL = 1.0                 # breakout candle's volume at least the usual for that hour
 BB_LATE_EMA_PCT = 5.0             # close no more than 5% away from the 50 EMA (needs the sector boost too)
+
+# ---------------------------------------------------------------- Macro View (2 Jan 2027, his request). Starting values, "Test only"
+MV_VOL_DAYS = 120       # a driver's usual daily move
+MV_Z20 = 1.0            # theme starts: 20-day move >= 1x its usual 20-day move, on that side of the 50-day average ...
+MV_Z5 = 2.0             # ... or a 5-day shock of 2x the usual 5-day move
+MV_EARLY = 20           # sessions since the start: Early, then Running, then Mature
+MV_RUNNING = 60
+MV_NINO = 0.5           # Nino 3.4 anomaly: El Nino / La Nina beyond this; stages in weeks
+MV_NINO_EARLY = 13
+MV_NINO_RUNNING = 30
+MV_RAIN = 8.0           # % rain departure, season to date
+MV_WAR = 50.0           # % above the one-year median of the Geopolitical Risk index
+MV_FADE_SHOW = 10       # sessions an ended theme stays visible as Fading
+MV_BASE_MIN = 15        # daily base: 15-60 sessions, range <= 5 x ATR(14)
+MV_BASE_MAX = 60
+MV_BASE_ATR = 5.0
+MV_VOL_X = 1.0          # breakout volume vs the 20-day average
+MV_MAX_EXT = 6.0        # breakout further than this many ATR from the 50-day average = already run
+MV_STOP_ATR = 2.0       # stop: other side of the base, at most 2 x ATR away
+MV_MAX_RISK = 8.0       # % to the stop
+MV_FRESH = 3            # sessions a breakout stays "Ready"
+MV_HOLD = 30            # record: exit after 30 sessions if neither stop nor 1:2 target
+MV_NEWS_DAYS = 14       # headlines kept per theme
+MV_NEWS_CONFIRM = 3     # headlines in the theme's direction within 5 days, from 2+ publishers
+MV_FOMC = ["2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17"]
+MV_RBI = ["2027-02-05"]

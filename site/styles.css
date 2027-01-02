@@ -512,3 +512,22 @@ details.run > .panel { margin-top: 4px; }
 .pulse-cell b { display: block; font-size: 15px; letter-spacing: -0.01em; line-height: 1.3; margin: 2px 0 3px; color: var(--t); white-space: nowrap; }
 @media (max-width: 1100px) { .intro-row { flex-direction: column-reverse; gap: 12px; } .pulses { flex: none; width: 100%; } }
 @media (max-width: 600px) { .pulses { grid-template-columns: 1fr; } }
+
+/* ---------- Macro View ---------- */
+.mv-stage { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 4px; border: 1px solid var(--hair); color: var(--ink-2); white-space: nowrap; }
+.mv-stage.on { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.mv-stage.watch { border-color: var(--q-weakening); color: var(--warn-text); }
+.mv-spark { display: block; width: 100%; height: 34px; }
+.mv-news { font-size: 13px; font-weight: 500; }
+.mv-news.against { color: var(--warn-text); }
+.mv-read { margin: 0; font-size: 13.5px; }
+.mv-read .flag { margin-left: 0; }
+.mv-names { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.mv-heads { margin: 2px 0 0; padding-left: 18px; font-size: 13px; }
+.mv-heads li { margin-bottom: 4px; }
+.mv-h { font-size: 16px; font-weight: 600; margin: 20px 0 4px; }
+.mv-tags { display: flex; flex-wrap: wrap; gap: 4px; max-width: 250px; }
+.mv-tags .flag { margin-left: 0; }
+.mv-why { display: inline-block; white-space: normal; min-width: 180px; max-width: 280px; font-size: 13px; color: var(--ink-2); }
+.mv-near { font-weight: 600; }
+.head-left .flag { align-self: center; }

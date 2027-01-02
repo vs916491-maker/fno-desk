@@ -20,7 +20,7 @@ import pandas as pd
 from . import config
 
 
-STOP_ONLY_SOURCES = ("Price Action", "Price+OI")   # screener tabs since 6 Nov 2026
+STOP_ONLY_SOURCES = ("Price Action", "Price+OI", "Macro View")   # screener tabs since 6 Nov 2026; Macro View since 2 Jan 2027
 
 
 def sessions_between(start: date, end: date) -> int:
