@@ -17,8 +17,8 @@ DRIVERS = {
     "foodoil":  ("Edible oil", "Edible oil rising", "Edible oil falling", "Soybean oil futures", "¢", 1),
     "grain":    ("Wheat / grain", "Grain prices rising", "Grain prices falling", "Chicago wheat futures", "¢", 0),
     "freight":  ("Shipping", "Freight rates rising", "Freight rates falling", "Tanker and dry-bulk freight funds (BWET, BDRY)", "", 2),
-    "copper":   ("Copper", "Copper rising", "Copper falling", "COMEX copper", "$", 2),
-    "alum":     ("Aluminium", "Aluminium rising", "Aluminium falling", "COMEX aluminium", "$", 0),
+    "copper":   ("Copper", "Copper rising", "Copper falling", "COMEX copper (US price: a US tariff can lift it without raising costs in India)", "$", 2),
+    "alum":     ("Aluminium", "Aluminium rising", "Aluminium falling", "COMEX aluminium (US price: includes the US tariff premium)", "$", 0),
     "iron":     ("Iron ore / steel", "Iron ore rising", "Iron ore falling", "62% iron ore futures", "$", 1),
     "gold":     ("Gold", "Gold rising", "Gold falling", "COMEX gold", "$", 0),
     "silver":   ("Silver", "Silver rising", "Silver falling", "COMEX silver", "$", 1),
@@ -98,7 +98,7 @@ _UP = r"\b(rise|rises|rising|rose|jump\w*|surg\w*|soar\w*|climb\w*|gain\w*|rall\
 _DN = r"\b(fall|falls|falling|fell|drop\w*|slid\w*|slip\w*|tumbl\w*|plung\w*|sink\w*|sank|ease\w*|easing|lower|down|cut|cuts|dovish|declin\w*)\b"
 # prices: "rate hike fears drag gold" is about gold falling, so rate words do not count as up / down here
 _PUP = _UP.replace("|hike\\w*|hawkish", "")
-_PDN = _DN.replace("|cut|cuts|dovish", "").replace(r"\b(", r"\b(drag\w*|loss\w*|worst|slump\w*|")
+_PDN = _DN.replace("|cut|cuts|dovish", "").replace(r"\b(", r"\b(weigh\w*|pressure|drag\w*|loss\w*|worst|slump\w*|")
 TONE = {k: (_PUP, _PDN) for k in NEWS}
 TONE["us_rates"] = TONE["in_rates"] = (r"\bhikes?\b|hawkish|yields? (rise|jump|climb|surge|up|hit)\w*|higher for longer", r"\bcuts?\b|dovish|eas(e|es|ing)\b|yields? (fall|drop|slip|ease|down)\w*")
 TONE["usdinr"] = (_DN + r"|record low|weak\w*|all-time low|depreciat\w*|pressure", _UP.replace("|record high", "") + r"|strength\w*|recover\w*|appreciat\w*")
